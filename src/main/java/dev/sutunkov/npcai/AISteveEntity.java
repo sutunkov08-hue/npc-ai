@@ -229,7 +229,7 @@ public class AISteveEntity extends PathAwareEntity {
 			return;
 		}
 
-		if (addressed || low.endsWith("?") || this.random.nextFloat() < 0.35F) {
+		{
 			String mode = miningEnabled ? ", сейчас добываю блоки"
 					: (followEnabled ? ", иду за игроком" : ", свободно гуляю");
 			String context = "Игрок " + name + " написал в чат: \"" + message + "\". Он стоит рядом с тобой."
@@ -470,10 +470,11 @@ public class AISteveEntity extends PathAwareEntity {
 			BlockPos pos = this.targetBlock;
 			double distSq = pos.getSquaredDistance(steve.getX(), steve.getY(), steve.getZ());
 			steve.getLookControl().lookAt(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D);
-			if (distSq > 16.0D) {
-				steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, 1.1D);
+			if (distSq > 4.0D) {
+				approach(pos, distSq);
 				return;
 			}
+			steve.setSprinting(false);
 			steve.getNavigation().stop();
 			this.progress++;
 			if (this.progress % 5 == 0) {
@@ -488,6 +489,37 @@ public class AISteveEntity extends PathAwareEntity {
 				this.progress = 0;
 				this.targetBlock = null;
 				this.cooldown = 10;
+			}
+		}
+
+		private void approach(BlockPos pos, double distSq) {
+			if (distSq <= 6.76D) {
+				steve.setSprinting(true);
+				steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, 1.3D);
+				tryParkourJump(pos);
+			} else {
+				steve.setSprinting(false);
+				steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, 1.1D);
+			}
+		}
+
+		private void tryParkourJump(BlockPos pos) {
+			if (!steve.isOnGround()) {
+				return;
+			}
+			Vec3d toTarget = Vec3d.ofCenter(pos).subtract(steve.getPos());
+			if (toTarget.horizontalLength() < 0.5D) {
+				return;
+			}
+			Vec3d step = toTarget.normalize().multiply(0.9D);
+			BlockPos front = BlockPos.ofFloored(steve.getX() + step.x, steve.getY(), steve.getZ() + step.z);
+			BlockState frontFeet = steve.getWorld().getBlockState(front);
+			BlockState frontHead = steve.getWorld().getBlockState(front.up());
+			BlockState below = steve.getWorld().getBlockState(front.down());
+			boolean gapAhead = frontFeet.isAir() && frontHead.isAir() && below.isAir();
+			boolean stepUp = !frontFeet.isAir() && frontHead.isAir();
+			if (gapAhead || stepUp) {
+				steve.jump();
 			}
 		}
 	}
@@ -534,7 +566,7 @@ public class AISteveEntity extends PathAwareEntity {
 
 		private ItemEntity findItem() {
 			List<ItemEntity> items = steve.getWorld().getEntitiesByClass(ItemEntity.class,
-					steve.getBoundingBox().expand(8.0D), e -> e.isAlive() && !e.cannotPickup());
+					steve.getBoundingBox().expand(10.0D), e -> e.isAlive() && !e.cannotPickup());
 			return items.stream()
 					.min(Comparator.comparingDouble(steve::squaredDistanceTo))
 					.orElse(null);

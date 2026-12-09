@@ -13,7 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 
 public final class AIBrain {
 
@@ -33,7 +32,9 @@ public final class AIBrain {
 		t.setDaemon(true);
 		return t;
 	});
-	private static final AtomicInteger PENDING = new AtomicInteger();
+	private static final Object LOCK = new Object();
+	private static boolean busy;
+	private static Runnable queued;
 
 	public interface Reply {
 		void accept(String text);
@@ -43,29 +44,45 @@ public final class AIBrain {
 	}
 
 	public static void ask(String context, Reply reply) {
-		if (PENDING.getAndIncrement() > 0) {
-			PENDING.decrementAndGet();
-			reply.accept(OfflineBrain.reply(context));
-			return;
+		Runnable task = () -> run(context, reply);
+		synchronized (LOCK) {
+			if (busy) {
+				queued = task;
+				return;
+			}
+			busy = true;
 		}
-		EXEC.submit(() -> {
-			String answer = null;
-			try {
-				answer = requestRemote(context);
-			} catch (Exception e) {
-				answer = null;
+		EXEC.submit(task);
+	}
+
+	private static void run(String context, Reply reply) {
+		String answer = null;
+		try {
+			answer = requestRemote(context);
+		} catch (Exception e) {
+			answer = null;
+		}
+		if (answer == null || answer.isBlank()) {
+			answer = OfflineBrain.reply(context);
+		}
+		answer = answer.trim();
+		if (answer.length() > 200) {
+			answer = answer.substring(0, 200);
+		}
+		final String text = answer;
+		reply.accept(text);
+
+		Runnable next;
+		synchronized (LOCK) {
+			next = queued;
+			queued = null;
+			if (next == null) {
+				busy = false;
 			}
-			PENDING.decrementAndGet();
-			if (answer == null || answer.isBlank()) {
-				answer = OfflineBrain.reply(context);
-			}
-			answer = answer.trim();
-			if (answer.length() > 200) {
-				answer = answer.substring(0, 200);
-			}
-			final String text = answer;
-			reply.accept(text);
-		});
+		}
+		if (next != null) {
+			EXEC.submit(next);
+		}
 	}
 
 	private static String requestRemote(String context) {
