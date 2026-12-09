@@ -1,0 +1,26 @@
+{
+	"schemaVersion": 1,
+	"id": "npcai",
+	"version": "${version}",
+	"name": "NPC AI — Стив",
+	"description": "NPC в виде Стива с настоящим ИИ-мозгом: пишет в чат, реагирует на события, ходит, бьёт мобов, добывает блоки, подбирает и выбрасывает предметы, лечится. Без API-ключей.",
+	"authors": [
+		"sutunkov08-hue"
+	],
+	"license": "MIT",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"dev.sutunkov.npcai.NpcAiMod"
+		],
+		"client": [
+			"dev.sutunkov.npcai.client.NpcAiClient"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.15.0",
+		"fabric-api": "*",
+		"minecraft": "~1.20.1",
+		"java": ">=17"
+	}
+}
