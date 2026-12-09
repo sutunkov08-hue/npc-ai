@@ -132,7 +132,19 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	@Override
 	public void tick() {
 		super.tick();
-		if (!this.getWorld().isClient) {
+		if (this.getWorld().isClient) {
+			boolean swim = this.isTouchingWater() && this.getVelocity().horizontalLength() > 0.08D;
+			this.setSwimming(swim);
+			if (swim) {
+				if (this.getPose() != EntityPose.SWIMMING) {
+					this.setPose(EntityPose.SWIMMING);
+				}
+			} else if (this.getPose() == EntityPose.SWIMMING) {
+				this.setPose(EntityPose.STANDING);
+			}
+			return;
+		}
+		{
 			if (this.pauseTicks > 0) {
 				this.pauseTicks--;
 				if (this.pauseTicks == 0) {
@@ -1046,11 +1058,11 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			}
 			return null;
 		}
-		BlockPos valuable = findMatchingBlock(center, AISteveEntity::isValuable);
+		BlockPos valuable = findExposedMatching(center, 8, 4, 8, AISteveEntity::isValuable);
 		if (valuable != null) {
 			return valuable;
 		}
-		return findMatchingBlock(center,
+		return findExposedMatching(center, 8, 4, 8,
 				s -> s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE) || s.isOf(Blocks.DIRT)
 						|| s.isOf(Blocks.GRASS_BLOCK) || s.isOf(Blocks.COARSE_DIRT) || s.isOf(Blocks.PODZOL)
 						|| s.isOf(Blocks.SAND) || s.isOf(Blocks.RED_SAND) || s.isOf(Blocks.GRAVEL));
