@@ -27,6 +27,7 @@ public final class AIBrain {
 			+ "Если игрок ничего не просит делать — тег не ставь.";
 
 	private static final String ENDPOINT = "https://text.pollinations.ai/";
+	private static final String ENDPOINT_OPENAI = "https://text.pollinations.ai/openai";
 	private static final Gson GSON = new Gson();
 	private static final HttpClient HTTP = HttpClient.newBuilder()
 			.connectTimeout(Duration.ofSeconds(5))
@@ -39,6 +40,12 @@ public final class AIBrain {
 	private static final Object LOCK = new Object();
 	private static boolean busy;
 	private static Runnable queued;
+	private static volatile long nextRemoteAttemptAt = 0L;
+	private static final long RATE_LIMIT_MS = 46_000L;
+
+	public static boolean isRemoteAvailableNow() {
+		return System.currentTimeMillis() >= nextRemoteAttemptAt;
+	}
 
 	public interface Reply {
 		void accept(String text);
@@ -65,26 +72,33 @@ public final class AIBrain {
 
 	public static void selfTest(TestReply reply) {
 		EXEC.submit(() -> {
+			long saved = nextRemoteAttemptAt;
+			nextRemoteAttemptAt = 0L;
 			try {
 				String answer = requestRemote("Скажи короткую приветственную фразу.");
 				if (answer == null || answer.isBlank()) {
-					reply.accept(false, "сервис не ответил (нет интернета или сайт недоступен)");
+					reply.accept(false, "сервис не ответил (нет интернета, сайт недоступен или лимит 1 ответ/45 сек)");
 				} else {
 					reply.accept(true, answer.trim());
 				}
 			} catch (Exception e) {
 				reply.accept(false, e.getClass().getSimpleName() + ": " + e.getMessage());
+			} finally {
+				nextRemoteAttemptAt = saved;
 			}
 		});
 	}
 
 	private static void run(String context, Reply reply) {
 		String answer = null;
-		try {
-			answer = requestRemote(context);
-		} catch (Exception e) {
-			NpcAiMod.LOGGER.warn("NPC AI request failed: {}", e.toString());
-			answer = null;
+		if (System.currentTimeMillis() >= nextRemoteAttemptAt) {
+			try {
+				answer = requestRemote(context);
+			} catch (Exception e) {
+				NpcAiMod.LOGGER.warn("NPC AI request failed: {}", e.toString());
+				answer = null;
+			}
+			nextRemoteAttemptAt = System.currentTimeMillis() + RATE_LIMIT_MS;
 		}
 		if (answer == null || answer.isBlank()) {
 			answer = OfflineBrain.reply(context);
@@ -110,31 +124,30 @@ public final class AIBrain {
 	}
 
 	private static String requestRemote(String context) {
-		String viaGet = null;
+		String viaOpenAi = null;
 		try {
-			viaGet = getSimple(context);
+			viaOpenAi = postOpenAi(context);
 		} catch (Exception ignored) {
 		}
-		if (viaGet != null && !viaGet.isBlank()) {
-			return viaGet;
+		if (viaOpenAi != null && !viaOpenAi.isBlank()) {
+			return viaOpenAi;
 		}
 		try {
-			return postChat(context);
+			return getSimple(context);
 		} catch (Exception ignored) {
 			return null;
 		}
 	}
 
-	private static String postChat(String context) throws Exception {
+	private static String postOpenAi(String context) throws Exception {
 		JsonObject body = new JsonObject();
 		body.addProperty("model", "openai");
-		body.addProperty("private", true);
 		JsonArray messages = new JsonArray();
 		messages.add(message("system", SYSTEM_PROMPT));
 		messages.add(message("user", context));
 		body.add("messages", messages);
 
-		HttpRequest request = HttpRequest.newBuilder(URI.create(ENDPOINT))
+		HttpRequest request = HttpRequest.newBuilder(URI.create(ENDPOINT_OPENAI))
 				.timeout(Duration.ofSeconds(20))
 				.header("Content-Type", "application/json")
 				.POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)))
@@ -143,22 +156,30 @@ public final class AIBrain {
 		if (response.statusCode() != 200) {
 			return null;
 		}
-		String raw = response.body().trim();
-		if (raw.isEmpty() || raw.startsWith("<") || (raw.startsWith("{") && raw.contains("\"error\""))) {
+		return parseOpenAiResponse(response.body());
+	}
+
+	private static String parseOpenAiResponse(String raw) {
+		String trimmed = raw == null ? "" : raw.trim();
+		if (trimmed.isEmpty() || trimmed.startsWith("<")) {
 			return null;
 		}
-		if (raw.startsWith("{")) {
-			JsonObject obj = GSON.fromJson(raw, JsonObject.class);
-			if (obj != null && obj.has("choices") && obj.getAsJsonArray("choices") != null
-					&& !obj.getAsJsonArray("choices").isEmpty()) {
-				JsonObject msg = obj.getAsJsonArray("choices").get(0).getAsJsonObject().getAsJsonObject("message");
-				if (msg != null && msg.get("content") != null) {
-					return msg.get("content").getAsString();
-				}
-			}
+		if (!trimmed.startsWith("{")) {
+			return trimmed;
+		}
+		JsonObject obj = GSON.fromJson(trimmed, JsonObject.class);
+		if (obj == null) {
 			return null;
 		}
-		return raw;
+		JsonArray choices = obj.getAsJsonArray("choices");
+		if (choices == null || choices.isEmpty()) {
+			return null;
+		}
+		JsonObject msg = choices.get(0).getAsJsonObject().getAsJsonObject("message");
+		if (msg == null || msg.get("content") == null) {
+			return null;
+		}
+		return msg.get("content").getAsString();
 	}
 
 	private static String getSimple(String context) throws Exception {
@@ -173,11 +194,7 @@ public final class AIBrain {
 		if (response.statusCode() != 200) {
 			return null;
 		}
-		String body = response.body().trim();
-		if (body.isEmpty() || body.startsWith("<") || (body.startsWith("{") && body.contains("\"error\""))) {
-			return null;
-		}
-		return body;
+		return parseOpenAiResponse(response.body());
 	}
 
 	private static JsonObject message(String role, String content) {

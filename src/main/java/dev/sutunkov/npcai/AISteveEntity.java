@@ -5,6 +5,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 import java.util.EnumSet;
 import java.util.function.Predicate;
 
@@ -29,7 +32,6 @@ import net.minecraft.entity.ai.goal.Goal;
 import net.minecraft.entity.ai.goal.LookAroundGoal;
 import net.minecraft.entity.ai.goal.LookAtEntityGoal;
 import net.minecraft.entity.ai.goal.MeleeAttackGoal;
-import net.minecraft.entity.ai.goal.RevengeGoal;
 import net.minecraft.entity.ai.goal.SwimGoal;
 import net.minecraft.entity.ai.goal.WanderAroundFarGoal;
 import net.minecraft.entity.attribute.DefaultAttributeContainer;
@@ -84,8 +86,12 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private boolean dropRequested;
 	private boolean inventoryOpen;
 	private int pauseTicks;
-	private int ambientTimer = (60 + this.random.nextInt(120)) * 20;
+	private int ambientTimer = (240 + this.random.nextInt(240)) * 20;
 	private final List<String> chatHistory = new ArrayList<>();
+	private final Map<UUID, Integer> playerHits = new HashMap<>();
+	private UUID revengePlayerId;
+	private int revengeStrikesLeft;
+	private int defendScanTimer;
 
 	public AISteveEntity(EntityType<? extends PathAwareEntity> type, World world) {
 		super(type, world);
@@ -105,18 +111,18 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		this.goalSelector.add(0, new SwimGoal(this));
 		this.goalSelector.add(1, new ShootBowGoal(this));
 		this.goalSelector.add(2, new EscapeGoal(this));
-		this.goalSelector.add(3, new MeleeAttackGoal(this, 1.15D, true));
-		this.goalSelector.add(4, new FollowPlayerGoal(this, 1.1D));
-		this.goalSelector.add(5, new MineGoal(this));
-		this.goalSelector.add(6, new PickupItemGoal(this, 1.1D));
-		this.goalSelector.add(7, new EatToHealGoal(this));
-		this.goalSelector.add(8, new ThrowItemGoal(this));
-		this.goalSelector.add(9, new WanderAroundFarGoal(this, 1.0D));
-		this.goalSelector.add(10, new LookAtEntityGoal(this, PlayerEntity.class, 8.0F));
-		this.goalSelector.add(11, new LookAroundGoal(this));
+		this.goalSelector.add(3, new RetaliationGoal(this));
+		this.goalSelector.add(4, new MeleeAttackGoal(this, 1.15D, true));
+		this.goalSelector.add(5, new FollowPlayerGoal(this, 1.1D));
+		this.goalSelector.add(6, new MineGoal(this));
+		this.goalSelector.add(7, new PickupItemGoal(this, 1.1D));
+		this.goalSelector.add(8, new EatToHealGoal(this));
+		this.goalSelector.add(9, new ThrowItemGoal(this));
+		this.goalSelector.add(10, new WanderAroundFarGoal(this, 1.0D));
+		this.goalSelector.add(11, new LookAtEntityGoal(this, PlayerEntity.class, 8.0F));
+		this.goalSelector.add(12, new LookAroundGoal(this));
 
-		this.targetSelector.add(1, new RevengeGoal(this));
-		this.targetSelector.add(2, new ActiveTargetGoal<>(this, HostileEntity.class, true));
+		this.targetSelector.add(1, new ActiveTargetGoal<>(this, HostileEntity.class, true));
 	}
 
 	@Override
@@ -132,12 +138,16 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (this.getNavigation().isIdle()) {
 				this.setSprinting(false);
 			}
+			if (--this.defendScanTimer <= 0) {
+				this.defendScanTimer = 10;
+				scanForMobAttacks();
+			}
 			if (this.isBusy() && this.isOnGround()) {
 				parkourTick();
 			}
 			if (--this.ambientTimer <= 0) {
-				this.ambientTimer = (60 + this.random.nextInt(120)) * 20;
-				if (this.random.nextFloat() < 0.5F) {
+				this.ambientTimer = (240 + this.random.nextInt(240)) * 20;
+				if (this.random.nextFloat() < 0.35F && AIBrain.isRemoteAvailableNow()) {
 					ambientChat();
 				}
 			}
@@ -146,6 +156,32 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 
 	private void applyAi() {
 		this.setAiDisabled(this.inventoryOpen || this.pauseTicks > 0);
+	}
+
+	private void scanForMobAttacks() {
+		if (this.getTarget() != null || this.inventoryOpen || this.pauseTicks > 0) {
+			return;
+		}
+		List<? extends PlayerEntity> players = this.getWorld().getPlayers();
+		for (PlayerEntity player : players) {
+			if (!player.isAlive() || player.isSpectator() || this.squaredDistanceTo(player) > 256.0D) {
+				continue;
+			}
+			if (player.hurtTime > 5) {
+				DamageSource recent = player.getRecentDamageSource();
+				Entity attacker = recent != null ? recent.getAttacker() : null;
+				if (attacker instanceof HostileEntity hostile && hostile.isAlive()
+						&& this.squaredDistanceTo(hostile) < 400.0D) {
+					this.setTarget(hostile);
+					if (this.random.nextFloat() < 0.3F && AIBrain.isRemoteAvailableNow()) {
+						AIBrain.ask("Игрока " + player.getName().getString()
+								+ " атакует монстр " + hostile.getName().getString()
+								+ ". Ты бросаешься его защищать. Скажи коротко.", this::say);
+					}
+					return;
+				}
+			}
+		}
 	}
 
 	public void pauseForInventory() {
@@ -213,15 +249,21 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	@Override
 	public boolean damage(DamageSource source, float amount) {
 		boolean hurt = super.damage(source, amount);
-		if (hurt && !this.getWorld().isClient && this.random.nextFloat() < 0.4F) {
+		if (hurt && !this.getWorld().isClient) {
 			Entity attacker = source.getAttacker();
-			String who = attacker != null ? attacker.getName().getString() : "кто-то";
-			String context = "Меня ударил " + who + ", у меня осталось " + (int) this.getHealth()
-					+ " HP. Реагируй коротко.";
-			AIBrain.ask(context, this::say);
-		}
-		if (hurt && !this.getWorld().isClient && source.getAttacker() instanceof HostileEntity hostile) {
-			this.setTarget(hostile);
+			if (attacker instanceof ServerPlayerEntity player) {
+				int hits = this.playerHits.merge(player.getUuid(), 1, Integer::sum);
+				this.revengePlayerId = player.getUuid();
+				this.revengeStrikesLeft = hits;
+			} else if (attacker instanceof HostileEntity hostile) {
+				this.setTarget(hostile);
+			}
+			if (this.random.nextFloat() < 0.3F && AIBrain.isRemoteAvailableNow()) {
+				String who = attacker != null ? attacker.getName().getString() : "кто-то";
+				String context = "Меня ударил " + who + ", у меня осталось " + (int) this.getHealth()
+						+ " HP. Реагируй коротко.";
+				AIBrain.ask(context, this::say);
+			}
 		}
 		return hurt;
 	}
@@ -1082,6 +1124,62 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			}
 			this.foodSlot = -1;
 			return null;
+		}
+	}
+
+	class RetaliationGoal extends Goal {
+		private final AISteveEntity steve;
+		private PlayerEntity target;
+		private int attackCooldown;
+
+		RetaliationGoal(AISteveEntity steve) {
+			this.steve = steve;
+			this.setControls(EnumSet.of(Goal.Control.MOVE, Goal.Control.LOOK));
+		}
+
+		@Override
+		public boolean canStart() {
+			if (revengeStrikesLeft <= 0 || revengePlayerId == null) {
+				return false;
+			}
+			PlayerEntity player = steve.getWorld().getPlayerByUuid(revengePlayerId);
+			if (player == null || !player.isAlive()) {
+				revengeStrikesLeft = 0;
+				return false;
+			}
+			this.target = player;
+			return true;
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return revengeStrikesLeft > 0 && this.target != null && this.target.isAlive();
+		}
+
+		@Override
+		public void stop() {
+			this.target = null;
+			this.attackCooldown = 0;
+		}
+
+		@Override
+		public void tick() {
+			if (this.target == null) {
+				return;
+			}
+			steve.getLookControl().lookAt(this.target, 30.0F, 30.0F);
+			if (steve.squaredDistanceTo(this.target) > 2.5D) {
+				steve.getNavigation().startMovingTo(this.target, 1.2D);
+				return;
+			}
+			steve.getNavigation().stop();
+			if (--this.attackCooldown <= 0) {
+				this.attackCooldown = 20;
+				steve.swingHand(Hand.MAIN_HAND);
+				if (steve.tryAttack(this.target)) {
+					revengeStrikesLeft--;
+				}
+			}
 		}
 	}
 
