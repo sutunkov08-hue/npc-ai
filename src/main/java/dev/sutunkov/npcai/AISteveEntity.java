@@ -86,6 +86,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private boolean followEnabled;
 	private boolean miningEnabled;
 	private String miningPreference = "any";
+	private boolean miningPreferenceLocked;
 	private boolean dropRequested;
 	private boolean inventoryOpen;
 	private int pauseTicks;
@@ -560,11 +561,15 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			return;
 		}
 		String pref = wood ? "wood" : "stone";
+		if (this.miningPreferenceLocked) {
+			return;
+		}
 		if (this.miningEnabled && pref.equals(this.miningPreference)) {
 			return;
 		}
 		this.miningEnabled = true;
 		this.miningPreference = pref;
+		this.miningPreferenceLocked = false;
 		this.followEnabled = false;
 		if (this.random.nextFloat() < 0.4F) {
 			String kind = wood ? "деревья" : "камень";
@@ -792,6 +797,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	public void orderMine(String pref) {
 		this.miningEnabled = true;
 		this.miningPreference = pref == null ? "any" : pref;
+		this.miningPreferenceLocked = true;
 		this.followEnabled = false;
 	}
 
