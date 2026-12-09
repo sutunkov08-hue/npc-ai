@@ -17,10 +17,10 @@ import java.util.concurrent.Executors;
 public final class AIBrain {
 
 	public static final String SYSTEM_PROMPT =
-			"Ты — Стив, дружелюбный NPC внутри игры Minecraft. Ты живёшь в мире игры и общаешься с игроками в чате. "
-			+ "Отвечай ТОЛЬКО по-русски, одной короткой фразой до 15 слов, от первого лица. "
+			"Ты — Надя, дружелюбная NPC-девочка внутри игры Minecraft. Ты живёшь в мире игры и общаешься с игроками в чате. "
+			+ "Отвечай ТОЛЬКО по-русски, одной-двумя короткими фразами (до 20 слов), от первого лица в женском роде. "
 			+ "Никогда не упоминай, что ты языковая модель или нейросеть. "
-			+ "Ты умеешь ходить, бить монстров, добывать блоки, подбирать предметы и лечиться едой.";
+			+ "Ты умеешь ходить, бить монстров, стрелять из лука, добывать блоки, подбирать предметы и лечиться едой.";
 
 	private static final String ENDPOINT = "https://text.pollinations.ai/";
 	private static final Gson GSON = new Gson();
@@ -40,6 +40,10 @@ public final class AIBrain {
 		void accept(String text);
 	}
 
+	public interface TestReply {
+		void accept(boolean ok, String text);
+	}
+
 	private AIBrain() {
 	}
 
@@ -55,11 +59,27 @@ public final class AIBrain {
 		EXEC.submit(task);
 	}
 
+	public static void selfTest(TestReply reply) {
+		EXEC.submit(() -> {
+			try {
+				String answer = requestRemote("Скажи короткую приветственную фразу.");
+				if (answer == null || answer.isBlank()) {
+					reply.accept(false, "сервис не ответил (нет интернета или сайт недоступен)");
+				} else {
+					reply.accept(true, answer.trim());
+				}
+			} catch (Exception e) {
+				reply.accept(false, e.getClass().getSimpleName() + ": " + e.getMessage());
+			}
+		});
+	}
+
 	private static void run(String context, Reply reply) {
 		String answer = null;
 		try {
 			answer = requestRemote(context);
 		} catch (Exception e) {
+			NpcAiMod.LOGGER.warn("NPC AI request failed: {}", e.toString());
 			answer = null;
 		}
 		if (answer == null || answer.isBlank()) {

@@ -28,16 +28,30 @@ public final class NpcCommands {
 					if (!player.getWorld().spawnEntity(steve)) {
 						return 0;
 					}
+					steve.orderFollow();
 					player.sendMessage(Text.literal(
-							"Стив заспавнен! Напиши в чат 'стив, привет' или используй /aisteve follow"), false);
+							"Надя появилась! Она пойдёт за тобой. Напиши в чат 'надя, привет' или /aisteve stay, чтобы оставить на месте"), false);
 					return 1;
 				}))
-				.then(order("follow", "Стив идёт за тобой.", steve -> steve.orderFollow()))
-				.then(order("stay", "Стив остановился.", steve -> steve.orderStay()))
-				.then(order("mine", "Стив пошёл добывать блоки.", steve -> steve.orderMine()))
-				.then(order("drop", "Стив выбрасывает предметы.", steve -> steve.orderDrop()))
-				.then(order("attack", "Стив ищет монстра поблизости.", AISteveEntity::orderAttack))
-				.then(order("remove", "Стив ушёл.", AISteveEntity::discard))
+				.then(order("follow", "Надя идёт за тобой.", steve -> steve.orderFollow()))
+				.then(order("stay", "Надя остановилась.", steve -> steve.orderStay()))
+				.then(order("mine", "Надя пошла добывать блоки.", steve -> steve.orderMine()))
+				.then(order("drop", "Надя выбрасывает предметы.", steve -> steve.orderDrop()))
+				.then(order("attack", "Надя ищет монстра поблизости.", AISteveEntity::orderAttack))
+				.then(order("remove", "Надя ушла.", AISteveEntity::discard))
+				.then(CommandManager.literal("aitest").executes(ctx -> {
+					ServerPlayerEntity player = ctx.getSource().getPlayerOrThrow();
+					player.sendMessage(Text.literal("Проверяю связь с ИИ..."), false);
+					AIBrain.selfTest((ok, text) -> player.getServer().execute(() -> {
+						if (ok) {
+							player.sendMessage(Text.literal("ИИ работает! Ответ: " + text), false);
+						} else {
+							player.sendMessage(Text.literal(
+									"ИИ недоступен: " + text + ". Пока отвечает встроенный офлайн-мозг."), false);
+						}
+					}));
+					return 1;
+				}))
 				.then(CommandManager.literal("say")
 						.then(CommandManager.argument("message", StringArgumentType.greedyString())
 								.executes(ctx -> {
@@ -45,7 +59,7 @@ public final class NpcCommands {
 									AISteveEntity steve = findSteve(player);
 									if (steve == null) {
 										player.sendMessage(Text.literal(
-												"Стива рядом не найдено. Используй /aisteve spawn"), false);
+												"Надя рядом не найдена. Используй /aisteve spawn"), false);
 										return 0;
 									}
 									String message = StringArgumentType.getString(ctx, "message");
@@ -61,7 +75,7 @@ public final class NpcCommands {
 			ServerPlayerEntity player = ctx.getSource().getPlayerOrThrow();
 			AISteveEntity steve = findSteve(player);
 			if (steve == null) {
-				player.sendMessage(Text.literal("Стива рядом не найдено. Используй /aisteve spawn"), false);
+				player.sendMessage(Text.literal("Надя рядом не найдена. Используй /aisteve spawn"), false);
 				return 0;
 			}
 			action.accept(steve);

@@ -4,6 +4,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.ArrayList;
 import java.util.EnumSet;
 
 import net.minecraft.block.Block;
@@ -11,6 +12,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.entity.attribute.EntityAttribute;
 import net.minecraft.entity.attribute.EntityAttributeInstance;
 import net.minecraft.entity.attribute.EntityAttributeModifier;
@@ -48,7 +50,9 @@ import net.minecraft.item.SwordItem;
 import net.minecraft.item.ToolItem;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.screen.GenericContainerScreenHandler;
+import net.minecraft.screen.ScreenHandlerType;
 import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -72,7 +76,10 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private boolean followEnabled;
 	private boolean miningEnabled;
 	private boolean dropRequested;
+	private boolean inventoryOpen;
+	private int pauseTicks;
 	private int ambientTimer = (60 + this.random.nextInt(120)) * 20;
+	private final List<String> chatHistory = new ArrayList<>();
 
 	public AISteveEntity(EntityType<? extends PathAwareEntity> type, World world) {
 		super(type, world);
@@ -109,6 +116,15 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	public void tick() {
 		super.tick();
 		if (!this.getWorld().isClient) {
+			if (this.pauseTicks > 0) {
+				this.pauseTicks--;
+				if (this.pauseTicks == 0) {
+					applyAi();
+				}
+			}
+			if (this.getNavigation().isIdle()) {
+				this.setSprinting(false);
+			}
 			if (this.isBusy() && this.isOnGround()) {
 				parkourTick();
 			}
@@ -121,11 +137,42 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		}
 	}
 
+	private void applyAi() {
+		this.setAiDisabled(this.inventoryOpen || this.pauseTicks > 0);
+	}
+
+	public void pauseForInventory() {
+		this.inventoryOpen = true;
+		applyAi();
+		this.getNavigation().stop();
+		this.setSprinting(false);
+	}
+
+	public void resumeFromInventory() {
+		this.inventoryOpen = false;
+		applyAi();
+	}
+
 	@Override
 	public void tickMovement() {
 		super.tickMovement();
-		if (!this.getWorld().isClient && this.isTouchingWater() && !this.getNavigation().isIdle()) {
+		if (this.getWorld().isClient) {
+			return;
+		}
+		if (this.isTouchingWater() && !this.getNavigation().isIdle()) {
 			this.setSprinting(true);
+			BlockPos navTarget = this.getNavigation().getTargetPos();
+			if (navTarget != null) {
+				Vec3d toTarget = new Vec3d(
+						navTarget.getX() + 0.5D - this.getX(),
+						navTarget.getY() + 0.5D - (this.getY() + 1.0D),
+						navTarget.getZ() + 0.5D - this.getZ());
+				Vec3d velocity = this.getVelocity();
+				if (toTarget.length() > 0.5D && velocity.length() < 0.5D) {
+					this.setVelocity(velocity.add(toTarget.normalize().multiply(0.05D)));
+					this.velocityModified = true;
+				}
+			}
 		}
 	}
 
@@ -197,10 +244,10 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		ItemStack held = player.getStackInHand(hand);
 		if (player.isSneaking()) {
 			if (!this.getWorld().isClient) {
+				pauseForInventory();
 				player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
-						(syncId, playerInventory, p) ->
-								GenericContainerScreenHandler.createGeneric9x3(syncId, playerInventory, this.inventory),
-						Text.literal("Инвентарь Стива")));
+						(syncId, playerInventory, p) -> new NadyaInventoryHandler(syncId, playerInventory, this),
+						Text.literal("Инвентарь Нади")));
 			}
 			return ActionResult.success(this.getWorld().isClient);
 		}
@@ -232,9 +279,27 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		held.decrement(taken);
 		this.playSound(SoundEvents.ENTITY_ITEM_PICKUP, 0.6F, 1.0F);
 		autoEquip();
+		this.pauseTicks = 60;
+		applyAi();
+		this.getNavigation().stop();
 		String context = "Игрок дал мне предмет: " + itemName + (taken > 1 ? " (штук: " + taken + ")" : "")
 				+ ". Реагируй коротко, поблагодари.";
 		AIBrain.ask(context, this::say);
+	}
+
+	public static class NadyaInventoryHandler extends GenericContainerScreenHandler {
+		private final AISteveEntity steve;
+
+		public NadyaInventoryHandler(int syncId, PlayerInventory playerInventory, AISteveEntity steve) {
+			super(ScreenHandlerType.GENERIC_9X3, syncId, playerInventory, steve.inventory, 27);
+			this.steve = steve;
+		}
+
+		@Override
+		public void onClosed(PlayerEntity player) {
+			super.onClosed(player);
+			this.steve.resumeFromInventory();
+		}
 	}
 
 	@Override
@@ -251,7 +316,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		}
 		String message = text.length() > 180 ? text.substring(0, 180) : text;
 		server.getServer().execute(() ->
-				server.getServer().getPlayerManager().broadcast(Text.literal("<Стив> " + message), false));
+				server.getServer().getPlayerManager().broadcast(Text.literal("<Надя> " + message), false));
 	}
 
 	private int itemCount() {
@@ -269,9 +334,29 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 				.map(k -> k.getValue().getPath()).orElse("неизвестный биом");
 		String context = "Ты стоишь в Майнкрафте: " + time + (rain ? ", идёт дождь" : ", ясно")
 				+ ", биом: " + biome + ", здоровье " + (int) this.getHealth() + "/20"
-				+ ", предметов в инвентаре " + itemCount()
+				+ ", в инвентаре: " + inventorySummary()
 				+ ". Скажи что-нибудь короткое от первого лица об этом.";
 		AIBrain.ask(context, this::say);
+	}
+
+	private String inventorySummary() {
+		StringBuilder sb = new StringBuilder();
+		ItemStack main = this.getMainHandStack();
+		if (!main.isEmpty()) {
+			sb.append("в руке ").append(main.getName().getString()).append(", ");
+		}
+		int listed = 0;
+		for (int i = 0; i < this.inventory.size() && listed < 6; i++) {
+			ItemStack stack = this.inventory.getStack(i);
+			if (!stack.isEmpty()) {
+				sb.append(stack.getName().getString()).append(" x").append(stack.getCount()).append(", ");
+				listed++;
+			}
+		}
+		if (sb.length() == 0) {
+			return "пусто";
+		}
+		return sb.substring(0, sb.length() - 2);
 	}
 
 	public static void onPlayerChat(ServerPlayerEntity player, String message) {
@@ -285,7 +370,8 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private void handleChat(ServerPlayerEntity player, String message) {
 		String low = message.toLowerCase(Locale.ROOT).trim();
 		String name = player.getName().getString();
-		boolean addressed = low.contains("стив") || low.contains("steve");
+		boolean addressed = low.contains("надя") || low.contains("nadya")
+				|| low.contains("стив") || low.contains("steve");
 
 		if (containsAny(low, "иди сюда", "ко мне", "сюда", "follow")) {
 			orderFollow();
@@ -320,11 +406,31 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 
 		{
 			String mode = miningEnabled ? ", сейчас добываю блоки"
-					: (followEnabled ? ", иду за игроком" : ", свободно гуляю");
-			String context = "Игрок " + name + " написал в чат: \"" + message + "\". Он стоит рядом с тобой."
-					+ " Твоё состояние: здоровье " + (int) this.getHealth() + "/20" + mode
-					+ ". Ответь ему коротко.";
-			AIBrain.ask(context, this::say);
+					: (followEnabled ? ", идёшь за игроком" : ", свободно гуляешь");
+			StringBuilder contextBuilder = new StringBuilder();
+			contextBuilder.append("Игрок ").append(name).append(" написал в чат: \"").append(message)
+					.append("\". Он стоит рядом с тобой.");
+			if (!this.chatHistory.isEmpty()) {
+				contextBuilder.append(" Недавний диалог:\n");
+				for (String line : this.chatHistory) {
+					contextBuilder.append(line).append('\n');
+				}
+			}
+			contextBuilder.append(" Твоё состояние: здоровье ").append((int) this.getHealth()).append("/20")
+					.append(mode).append(", в инвентаре: ").append(inventorySummary())
+					.append(". Ответь ему коротко от первого лица.");
+			String context = contextBuilder.toString();
+			this.chatHistory.add("Игрок " + name + ": " + message);
+			if (this.chatHistory.size() > 8) {
+				this.chatHistory.remove(0);
+			}
+			AIBrain.ask(context, reply -> {
+				this.chatHistory.add("Надя: " + reply);
+				if (this.chatHistory.size() > 8) {
+					this.chatHistory.remove(0);
+				}
+				say(reply);
+			});
 		}
 	}
 

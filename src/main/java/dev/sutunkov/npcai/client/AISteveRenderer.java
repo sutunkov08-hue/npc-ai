@@ -8,7 +8,7 @@ import net.minecraft.util.Identifier;
 
 public class AISteveRenderer extends BipedEntityRenderer<AISteveEntity, PlayerEntityModel<AISteveEntity>> {
 
-	private static final Identifier STEVE_TEXTURE = new Identifier("minecraft", "textures/entity/steve.png");
+	private static final Identifier NADYA_TEXTURE = new Identifier("npcai", "textures/entity/nadya.png");
 
 	public AISteveRenderer(EntityRendererFactory.Context ctx) {
 		super(ctx, new PlayerEntityModel<>(ctx.getPart(NpcAiClient.AI_STEVE_LAYER), false), 0.5F);
@@ -16,6 +16,6 @@ public class AISteveRenderer extends BipedEntityRenderer<AISteveEntity, PlayerEn
 
 	@Override
 	public Identifier getTexture(AISteveEntity entity) {
-		return STEVE_TEXTURE;
+		return NADYA_TEXTURE;
 	}
 }
