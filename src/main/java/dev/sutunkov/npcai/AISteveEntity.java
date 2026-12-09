@@ -1086,8 +1086,15 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			}
 			double distSq = pos.getSquaredDistance(steve.getX(), steve.getY(), steve.getZ());
 			steve.getLookControl().lookAt(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D);
-			if (distSq > 4.0D) {
+			double reach = steve.getEyePos().distanceTo(Vec3d.ofCenter(pos));
+			if (reach > 4.5D) {
 				approach(pos, distSq);
+				if (steve.getNavigation().isIdle()
+						&& Math.abs(pos.getX() + 0.5D - steve.getX()) < 1.2D
+						&& Math.abs(pos.getZ() + 0.5D - steve.getZ()) < 1.2D
+						&& pos.getY() > steve.getY()) {
+					steve.jump();
+				}
 				return;
 			}
 			steve.setSprinting(false);
