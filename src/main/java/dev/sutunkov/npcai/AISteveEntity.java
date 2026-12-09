@@ -254,7 +254,9 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		if (this.getWorld().isClient) {
 			return;
 		}
-		if (this.isTouchingWater() && !this.getNavigation().isIdle()) {
+		boolean swimNow = this.isTouchingWater() && !this.getNavigation().isIdle();
+		this.setSwimming(swimNow);
+		if (swimNow) {
 			this.setSprinting(true);
 			BlockPos navTarget = this.getNavigation().getTargetPos();
 			if (navTarget != null) {
@@ -1024,37 +1026,39 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (found != null) {
 				return found;
 			}
+			found = findMatchingBlockWide(center,
+					s -> isValuable(s) || s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE));
+			if (found != null) {
+				return found;
+			}
+			return null;
 		}
 		BlockPos valuable = findMatchingBlock(center, AISteveEntity::isValuable);
 		if (valuable != null) {
 			return valuable;
 		}
-		if ("stone".equals(this.miningPreference)) {
-			BlockPos below = center.down();
-			if (isSafeToDigDown(below)) {
-				return below;
-			}
-		}
 		return findMatchingBlock(center,
 				s -> s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE) || s.isOf(Blocks.DIRT));
 	}
 
-	private boolean isSafeToDigDown(BlockPos below) {
-		World world = this.getWorld();
-		BlockState state = world.getBlockState(below);
-		if (state.isAir() || state.getHardness(world, below) < 0.0F) {
-			return false;
-		}
-		BlockState under = world.getBlockState(below.down());
-		if (under.isAir() || under.isOf(Blocks.LAVA)) {
-			return false;
-		}
-		for (BlockPos pos : BlockPos.iterate(below.add(-2, -2, -2), below.add(2, 0, 2))) {
-			if (world.getBlockState(pos).isOf(Blocks.LAVA)) {
-				return false;
+	private BlockPos findMatchingBlockWide(BlockPos center, Predicate<BlockState> predicate) {
+		BlockPos found = null;
+		double best = Double.MAX_VALUE;
+		for (BlockPos pos : BlockPos.iterateOutwards(center, 16, 5, 16)) {
+			BlockState state = this.getWorld().getBlockState(pos);
+			if (state.isAir() || pos.equals(center)) {
+				continue;
+			}
+			if (!predicate.test(state)) {
+				continue;
+			}
+			double dist = pos.getSquaredDistance(center);
+			if (dist < best) {
+				found = pos.toImmutable();
+				best = dist;
 			}
 		}
-		return true;
+		return found;
 	}
 
 	private void pillarUpTick() {
