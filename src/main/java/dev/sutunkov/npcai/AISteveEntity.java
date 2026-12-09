@@ -1330,6 +1330,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		private int progress;
 		private int scanCooldown = 40;
 		private boolean pillarUp;
+		private boolean pitMode;
 		private int placed;
 		private int neededHeight;
 		private int brokenCount;
@@ -1356,16 +1357,22 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (!isTrapped()) {
 				return false;
 			}
-			if (canPillarUp()) {
-				this.pillarUp = true;
-				this.placed = 0;
-				this.pillarBaseY = steve.getBlockPos().getY();
-				say("Застряла! Буду строиться наверх.");
-				return true;
+			int openAbove = countAirAboveHead();
+			if (openAbove >= 3) {
+				if (canPillarUp()) {
+					this.pillarUp = true;
+					this.placed = 0;
+					this.pillarBaseY = steve.getBlockPos().getY();
+					say("Яма! Построю столб и выберусь.");
+					return true;
+				}
+				this.pitMode = true;
+			} else {
+				this.pitMode = false;
 			}
 			this.targetBlock = findEscapeBlock();
 			if (this.targetBlock != null) {
-				say("Застряла! Сейчас выберусь.");
+				say(this.pitMode ? "Яма без блоков — проделаю ступеньку." : "Застряла! Сейчас выберусь.");
 				return true;
 			}
 			return false;
@@ -1374,9 +1381,10 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		@Override
 		public boolean shouldContinue() {
 			if (this.pillarUp) {
-				return this.placed < this.neededHeight && this.brokenCount < 40;
+				return this.placed < this.neededHeight && this.brokenCount < 40 && isTrapped();
 			}
-			return this.targetBlock != null && this.brokenCount < 4
+			int maxBreaks = this.pitMode ? 1 : 2;
+			return this.targetBlock != null && this.brokenCount < maxBreaks
 					&& !steve.getWorld().getBlockState(this.targetBlock).isAir();
 		}
 
@@ -1384,6 +1392,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		public void stop() {
 			this.progress = 0;
 			this.pillarUp = false;
+			this.pitMode = false;
 			this.placed = 0;
 			this.brokenCount = 0;
 			this.targetBlock = null;
@@ -1412,21 +1421,34 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		}
 
 		private boolean canPillarUp() {
+			if (findPlaceableStack() == null) {
+				return false;
+			}
+			int wallHeight = 6;
+			for (Direction dir : Direction.Type.HORIZONTAL) {
+				int h = 0;
+				BlockPos side = steve.getBlockPos().offset(dir);
+				while (h < 6 && !steve.getWorld().getBlockState(side).isAir()) {
+					h++;
+					side = side.up();
+				}
+				wallHeight = Math.min(wallHeight, h);
+			}
+			this.neededHeight = Math.max(1, wallHeight);
+			return true;
+		}
+
+		private int countAirAboveHead() {
+			int open = 0;
 			BlockPos above = steve.getBlockPos().up(2);
-			int solidAbove = 0;
 			for (int i = 0; i < 6; i++) {
-				BlockState state = steve.getWorld().getBlockState(above);
-				if (state.isAir()) {
+				if (!steve.getWorld().getBlockState(above).isAir()) {
 					break;
 				}
-				if (state.getHardness(steve.getWorld(), above) < 0.0F) {
-					break;
-				}
-				solidAbove++;
+				open++;
 				above = above.up();
 			}
-			this.neededHeight = solidAbove + 1;
-			return solidAbove < 6 && findPlaceableStack() != null;
+			return open;
 		}
 
 		private ItemStack findPlaceableStack() {
@@ -1474,7 +1496,10 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			BlockPos best = null;
 			float bestHardness = Float.MAX_VALUE;
 			for (Direction dir : Direction.Type.HORIZONTAL) {
-				for (BlockPos pos : new BlockPos[]{head.offset(dir), feet.offset(dir)}) {
+				BlockPos[] candidates = this.pitMode
+						? new BlockPos[]{feet.offset(dir)}
+						: new BlockPos[]{head.offset(dir), feet.offset(dir)};
+				for (BlockPos pos : candidates) {
 					BlockState state = steve.getWorld().getBlockState(pos);
 					if (state.isAir() || state.getHardness(steve.getWorld(), pos) < 0.0F) {
 						continue;
