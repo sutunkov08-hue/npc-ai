@@ -573,7 +573,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			say("Стою. Жду команд.");
 			return;
 		}
-		if (containsAny(low, "добывай", "копай", "шахта", "mine")) {
+		if (containsAny(low, "добы", "добуд", "копай", "шахт", "намайни", "mine")) {
 			String pref = miningPrefFromText(low);
 			orderMine(pref);
 			if ("stone".equals(pref)) {
