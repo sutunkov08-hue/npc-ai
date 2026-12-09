@@ -27,6 +27,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.mob.CreeperEntity;
 import net.minecraft.entity.ai.goal.ActiveTargetGoal;
 import net.minecraft.entity.ai.goal.Goal;
 import net.minecraft.entity.ai.goal.LookAroundGoal;
@@ -92,6 +93,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private UUID revengePlayerId;
 	private int revengeStrikesLeft;
 	private int defendScanTimer;
+	private int creeperAlertCooldown;
 
 	public AISteveEntity(EntityType<? extends PathAwareEntity> type, World world) {
 		super(type, world);
@@ -142,6 +144,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 				scanForMobAttacks();
 				scanForTargets();
 				giveUpFarChase();
+				checkCreeperBehind();
 			}
 			if (this.isBusy() && this.isOnGround()) {
 				parkourTick();
@@ -174,6 +177,34 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		LivingEntity target = this.getTarget();
 		if (target != null && this.squaredDistanceTo(target) > 400.0D) {
 			this.setTarget(null);
+		}
+	}
+
+	private void checkCreeperBehind() {
+		if (this.creeperAlertCooldown > 0) {
+			this.creeperAlertCooldown--;
+			return;
+		}
+		PlayerEntity player = this.getWorld().getClosestPlayer(this, 16.0D);
+		if (player == null) {
+			return;
+		}
+		List<CreeperEntity> creepers = this.getWorld().getEntitiesByClass(CreeperEntity.class,
+				player.getBoundingBox().expand(5.0D), LivingEntity::isAlive);
+		for (CreeperEntity creeper : creepers) {
+			Vec3d toCreeper = creeper.getPos().subtract(player.getPos());
+			double len = Math.sqrt(toCreeper.x * toCreeper.x + toCreeper.z * toCreeper.z);
+			if (len < 0.5D) {
+				continue;
+			}
+			Vec3d look = player.getRotationVector();
+			double dot = (look.x * toCreeper.x + look.z * toCreeper.z) / len;
+			if (dot < -0.4D) {
+				say("СЗАДИ!!!");
+				this.creeperAlertCooldown = 200;
+				this.setTarget(creeper);
+				return;
+			}
 		}
 	}
 
@@ -270,7 +301,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (landingOk) {
 				this.setSprinting(true);
 				this.jump();
-				this.setVelocity(velocity.add(dir.x * 0.18D, 0.0D, dir.z * 0.18D));
+				this.setVelocity(velocity.add(dir.x * 0.25D, 0.0D, dir.z * 0.25D));
 				this.velocityModified = true;
 				return;
 			}
@@ -991,7 +1022,11 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 
 		@Override
 		public boolean canStart() {
-			if (!miningEnabled || this.cooldown > 0) {
+			if (!miningEnabled) {
+				return false;
+			}
+			if (this.cooldown > 0) {
+				this.cooldown--;
 				return false;
 			}
 			this.primaryTarget = findMineableBlock();
@@ -1020,6 +1055,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			this.primaryTarget = null;
 			this.currentTarget = null;
 		}
+
 
 		@Override
 		public void tick() {
@@ -1064,10 +1100,17 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 				server.spawnParticles(ParticleTypes.CRIT, pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D,
 						2, 0.2D, 0.2D, 0.2D, 0.02D);
 			}
-			if (this.progress >= mineTime(steve.getWorld().getBlockState(pos))) {
+			BlockState targetState = steve.getWorld().getBlockState(pos);
+			if (this.progress >= mineTime(targetState)) {
+				boolean wasLog = targetState.isIn(BlockTags.LOGS);
+				BlockPos above = pos.up();
+				boolean logAbove = steve.getWorld().getBlockState(above).isIn(BlockTags.LOGS);
 				breakBlockToInventory(pos);
 				this.progress = 0;
-				if (pos.equals(this.primaryTarget)) {
+				if (wasLog && logAbove) {
+					this.primaryTarget = above;
+					this.currentTarget = above;
+				} else if (pos.equals(this.primaryTarget)) {
 					this.primaryTarget = null;
 				} else {
 					this.currentTarget = this.primaryTarget;
