@@ -86,16 +86,16 @@ public final class AIBrain {
 	}
 
 	private static String requestRemote(String context) {
-		String viaPost = null;
+		String viaGet = null;
 		try {
-			viaPost = postChat(context);
+			viaGet = getSimple(context);
 		} catch (Exception ignored) {
 		}
-		if (viaPost != null && !viaPost.isBlank()) {
-			return viaPost;
+		if (viaGet != null && !viaGet.isBlank()) {
+			return viaGet;
 		}
 		try {
-			return getSimple(context);
+			return postChat(context);
 		} catch (Exception ignored) {
 			return null;
 		}
@@ -120,28 +120,27 @@ public final class AIBrain {
 			return null;
 		}
 		String raw = response.body().trim();
-		if (!raw.startsWith("{")) {
-			return raw;
-		}
-		JsonObject obj = GSON.fromJson(raw, JsonObject.class);
-		if (obj == null) {
+		if (raw.isEmpty() || raw.startsWith("<") || (raw.startsWith("{") && raw.contains("\"error\""))) {
 			return null;
 		}
-		JsonArray choices = obj.getAsJsonArray("choices");
-		if (choices == null || choices.isEmpty()) {
+		if (raw.startsWith("{")) {
+			JsonObject obj = GSON.fromJson(raw, JsonObject.class);
+			if (obj != null && obj.has("choices") && obj.getAsJsonArray("choices") != null
+					&& !obj.getAsJsonArray("choices").isEmpty()) {
+				JsonObject msg = obj.getAsJsonArray("choices").get(0).getAsJsonObject().getAsJsonObject("message");
+				if (msg != null && msg.get("content") != null) {
+					return msg.get("content").getAsString();
+				}
+			}
 			return null;
 		}
-		JsonObject msg = choices.get(0).getAsJsonObject().getAsJsonObject("message");
-		if (msg == null || msg.get("content") == null) {
-			return null;
-		}
-		return msg.get("content").getAsString();
+		return raw;
 	}
 
 	private static String getSimple(String context) throws Exception {
 		String prompt = SYSTEM_PROMPT + "\n\n" + context + "\n\nОтветь одной короткой фразой на русском.";
 		String url = ENDPOINT + URLEncoder.encode(prompt, StandardCharsets.UTF_8)
-				+ "?model=openai&private=true";
+				+ "?model=openai&referrer=npc-ai-mod";
 		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
 				.timeout(Duration.ofSeconds(20))
 				.GET()
@@ -150,7 +149,11 @@ public final class AIBrain {
 		if (response.statusCode() != 200) {
 			return null;
 		}
-		return response.body().trim();
+		String body = response.body().trim();
+		if (body.isEmpty() || body.startsWith("<") || (body.startsWith("{") && body.contains("\"error\""))) {
+			return null;
+		}
+		return body;
 	}
 
 	private static JsonObject message(String role, String content) {

@@ -91,12 +91,50 @@ public class AISteveEntity extends PathAwareEntity {
 	public void tick() {
 		super.tick();
 		if (!this.getWorld().isClient) {
+			if (this.isBusy() && this.isOnGround()) {
+				parkourTick();
+			}
 			if (--this.ambientTimer <= 0) {
 				this.ambientTimer = (60 + this.random.nextInt(120)) * 20;
 				if (this.random.nextFloat() < 0.5F) {
 					ambientChat();
 				}
 			}
+		}
+	}
+
+	@Override
+	public void tickMovement() {
+		super.tickMovement();
+		if (!this.getWorld().isClient && this.isTouchingWater() && !this.getNavigation().isIdle()) {
+			this.setSprinting(true);
+		}
+	}
+
+	private void parkourTick() {
+		Vec3d velocity = this.getVelocity();
+		double horizontal = Math.hypot(velocity.x, velocity.z);
+		if (horizontal < 0.08D) {
+			return;
+		}
+		Vec3d dir = new Vec3d(velocity.x / horizontal, 0.0D, velocity.z / horizontal);
+		BlockPos front = BlockPos.ofFloored(
+				this.getX() + dir.x * 0.7D, this.getY() + 0.05D, this.getZ() + dir.z * 0.7D);
+		BlockState frontFeet = this.getWorld().getBlockState(front);
+		BlockState frontHead = this.getWorld().getBlockState(front.up());
+		if (!frontFeet.isAir() && frontHead.isAir()) {
+			this.setSprinting(true);
+			this.jump();
+			return;
+		}
+		BlockPos gap = BlockPos.ofFloored(
+				this.getX() + dir.x * 1.4D, this.getY() + 0.05D, this.getZ() + dir.z * 1.4D);
+		boolean holeAhead = this.getWorld().getBlockState(gap).isAir()
+				&& this.getWorld().getBlockState(gap.up()).isAir()
+				&& this.getWorld().getBlockState(gap.down()).isAir();
+		if (holeAhead) {
+			this.setSprinting(true);
+			this.jump();
 		}
 	}
 
@@ -138,6 +176,13 @@ public class AISteveEntity extends PathAwareEntity {
 
 	@Override
 	protected ActionResult interactMob(PlayerEntity player, Hand hand) {
+		ItemStack held = player.getStackInHand(hand);
+		if (!held.isEmpty()) {
+			if (!this.getWorld().isClient) {
+				giveItem(held);
+			}
+			return ActionResult.success(this.getWorld().isClient);
+		}
 		if (!this.getWorld().isClient) {
 			this.followEnabled = !this.followEnabled;
 			if (this.followEnabled) {
@@ -146,6 +191,22 @@ public class AISteveEntity extends PathAwareEntity {
 			say(this.followEnabled ? "Иду за тобой!" : "Стою здесь.");
 		}
 		return ActionResult.success(this.getWorld().isClient);
+	}
+
+	private void giveItem(ItemStack held) {
+		String itemName = held.getName().getString();
+		int offered = held.getCount();
+		ItemStack leftover = this.inventory.addStack(held.copy());
+		int taken = offered - (leftover.isEmpty() ? 0 : leftover.getCount());
+		if (taken <= 0) {
+			say("Инвентарь полон!");
+			return;
+		}
+		held.decrement(taken);
+		this.playSound(SoundEvents.ENTITY_ITEM_PICKUP, 0.6F, 1.0F);
+		String context = "Игрок дал мне предмет: " + itemName + (taken > 1 ? " (штук: " + taken + ")" : "")
+				+ ". Реагируй коротко, поблагодари.";
+		AIBrain.ask(context, this::say);
 	}
 
 	@Override
@@ -496,30 +557,9 @@ public class AISteveEntity extends PathAwareEntity {
 			if (distSq <= 6.76D) {
 				steve.setSprinting(true);
 				steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, 1.3D);
-				tryParkourJump(pos);
 			} else {
 				steve.setSprinting(false);
 				steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, 1.1D);
-			}
-		}
-
-		private void tryParkourJump(BlockPos pos) {
-			if (!steve.isOnGround()) {
-				return;
-			}
-			Vec3d toTarget = Vec3d.ofCenter(pos).subtract(steve.getPos());
-			if (toTarget.horizontalLength() < 0.5D) {
-				return;
-			}
-			Vec3d step = toTarget.normalize().multiply(0.9D);
-			BlockPos front = BlockPos.ofFloored(steve.getX() + step.x, steve.getY(), steve.getZ() + step.z);
-			BlockState frontFeet = steve.getWorld().getBlockState(front);
-			BlockState frontHead = steve.getWorld().getBlockState(front.up());
-			BlockState below = steve.getWorld().getBlockState(front.down());
-			boolean gapAhead = frontFeet.isAir() && frontHead.isAir() && below.isAir();
-			boolean stepUp = !frontFeet.isAir() && frontHead.isAir();
-			if (gapAhead || stepUp) {
-				steve.jump();
 			}
 		}
 	}
@@ -556,9 +596,18 @@ public class AISteveEntity extends PathAwareEntity {
 			if (this.targetItem == null) {
 				return;
 			}
-			if (steve.squaredDistanceTo(this.targetItem) < 1.2D) {
+			double distSq = steve.squaredDistanceTo(this.targetItem);
+			if (distSq < 0.5D) {
 				collect(this.targetItem);
 				this.targetItem = null;
+				return;
+			}
+			if (distSq < 6.25D) {
+				Vec3d toSteve = steve.getPos().add(0.0D, 0.8D, 0.0D).subtract(this.targetItem.getPos());
+				double pull = Math.min(0.35D, toSteve.length() * 0.18D);
+				this.targetItem.setVelocity(toSteve.normalize().multiply(pull));
+				this.targetItem.velocityModified = true;
+				steve.getNavigation().stop();
 				return;
 			}
 			steve.getNavigation().startMovingTo(this.targetItem, this.speed);
