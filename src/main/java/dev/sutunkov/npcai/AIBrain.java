@@ -13,6 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public final class AIBrain {
 
@@ -37,10 +39,16 @@ public final class AIBrain {
 		t.setDaemon(true);
 		return t;
 	});
+	private static final ScheduledExecutorService SCHED = Executors.newSingleThreadScheduledExecutor(r -> {
+		Thread t = new Thread(r, "npcai-brain-sched");
+		t.setDaemon(true);
+		return t;
+	});
 	private static final Object LOCK = new Object();
 	private static boolean busy;
 	private static Runnable queued;
 	private static volatile long nextRemoteAttemptAt = 0L;
+	private static volatile boolean lastRateLimited = false;
 	private static final long RATE_LIMIT_MS = 46_000L;
 
 	public static boolean isRemoteAvailableNow() {
@@ -59,7 +67,18 @@ public final class AIBrain {
 	}
 
 	public static void ask(String context, Reply reply) {
-		Runnable task = () -> run(context, reply);
+		long now = System.currentTimeMillis();
+		if (now < nextRemoteAttemptAt) {
+			long delay = Math.min(nextRemoteAttemptAt - now + 500L, 50_000L);
+			reply.accept(OfflineBrain.reply(context)
+					+ " (мозг на перезарядке \u2014 полноценно отвечу через минуту)");
+			SCHED.schedule(() -> submitTask(() -> run(context, reply)), delay, TimeUnit.MILLISECONDS);
+			return;
+		}
+		submitTask(() -> run(context, reply));
+	}
+
+	private static void submitTask(Runnable task) {
 		synchronized (LOCK) {
 			if (busy) {
 				queued = task;
@@ -91,22 +110,20 @@ public final class AIBrain {
 
 	private static void run(String context, Reply reply) {
 		String answer = null;
-		boolean attempted = false;
-		if (System.currentTimeMillis() >= nextRemoteAttemptAt) {
-			attempted = true;
-			try {
-				answer = requestRemote(context);
-			} catch (Exception e) {
-				NpcAiMod.LOGGER.warn("NPC AI request failed: {}", e.toString());
-				answer = null;
-			}
-			nextRemoteAttemptAt = System.currentTimeMillis() + RATE_LIMIT_MS;
+		lastRateLimited = false;
+		try {
+			answer = requestRemote(context);
+		} catch (Exception e) {
+			NpcAiMod.LOGGER.warn("NPC AI request failed: {}", e.toString());
+			answer = null;
 		}
-		if (answer == null || answer.isBlank()) {
-			answer = OfflineBrain.reply(context);
-			if (!attempted) {
-				answer = answer + " (мозг на перезарядке, полноценно отвечу через минуту)";
-			}
+		long now = System.currentTimeMillis();
+		if (answer != null && !answer.isBlank()) {
+			nextRemoteAttemptAt = now + RATE_LIMIT_MS;
+		} else {
+			nextRemoteAttemptAt = lastRateLimited ? now + RATE_LIMIT_MS : now;
+			answer = OfflineBrain.reply(context)
+					+ " (сервис ИИ не ответил \u2014 напиши ещё раз через минуту)";
 		}
 		answer = answer.trim();
 		if (answer.length() > 350) {
@@ -146,7 +163,7 @@ public final class AIBrain {
 
 	private static String postOpenAi(String context) throws Exception {
 		JsonObject body = new JsonObject();
-		body.addProperty("model", "openai");
+		body.addProperty("model", "openai-fast");
 		body.addProperty("referrer", "npc-ai-mod");
 		JsonArray messages = new JsonArray();
 		messages.add(message("system", SYSTEM_PROMPT));
@@ -160,6 +177,7 @@ public final class AIBrain {
 				.build();
 		HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
 		if (response.statusCode() != 200) {
+			lastRateLimited = response.body() != null && response.body().contains("FREE_LIMIT");
 			return null;
 		}
 		return parseOpenAiResponse(response.body());
@@ -191,13 +209,14 @@ public final class AIBrain {
 	private static String getSimple(String context) throws Exception {
 		String prompt = SYSTEM_PROMPT + "\n\n" + context + "\n\nОтветь одной короткой фразой на русском.";
 		String url = ENDPOINT + URLEncoder.encode(prompt, StandardCharsets.UTF_8)
-				+ "?model=openai&referrer=npc-ai-mod";
+				+ "?model=openai-fast&referrer=npc-ai-mod";
 		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
 				.timeout(Duration.ofSeconds(20))
 				.GET()
 				.build();
 		HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
 		if (response.statusCode() != 200) {
+			lastRateLimited = response.body() != null && response.body().contains("FREE_LIMIT");
 			return null;
 		}
 		return parseOpenAiResponse(response.body());
