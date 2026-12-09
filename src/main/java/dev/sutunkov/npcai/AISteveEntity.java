@@ -111,18 +111,17 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		this.goalSelector.add(0, new SwimGoal(this));
 		this.goalSelector.add(1, new ShootBowGoal(this));
 		this.goalSelector.add(2, new EscapeGoal(this));
-		this.goalSelector.add(3, new RetaliationGoal(this));
-		this.goalSelector.add(4, new MeleeAttackGoal(this, 1.15D, true));
-		this.goalSelector.add(5, new FollowPlayerGoal(this, 1.1D));
-		this.goalSelector.add(6, new MineGoal(this));
-		this.goalSelector.add(7, new PickupItemGoal(this, 1.1D));
-		this.goalSelector.add(8, new EatToHealGoal(this));
-		this.goalSelector.add(9, new ThrowItemGoal(this));
-		this.goalSelector.add(10, new WanderAroundFarGoal(this, 1.0D));
-		this.goalSelector.add(11, new LookAtEntityGoal(this, PlayerEntity.class, 8.0F));
-		this.goalSelector.add(12, new LookAroundGoal(this));
-
-		this.targetSelector.add(1, new ActiveTargetGoal<>(this, HostileEntity.class, true));
+		this.goalSelector.add(3, new FleeGoal(this));
+		this.goalSelector.add(4, new RetaliationGoal(this));
+		this.goalSelector.add(5, new MeleeAttackGoal(this, 1.15D, true));
+		this.goalSelector.add(6, new FollowPlayerGoal(this, 1.1D));
+		this.goalSelector.add(7, new MineGoal(this));
+		this.goalSelector.add(8, new PickupItemGoal(this, 1.1D));
+		this.goalSelector.add(9, new EatToHealGoal(this));
+		this.goalSelector.add(10, new ThrowItemGoal(this));
+		this.goalSelector.add(11, new WanderAroundFarGoal(this, 1.0D));
+		this.goalSelector.add(12, new LookAtEntityGoal(this, PlayerEntity.class, 8.0F));
+		this.goalSelector.add(13, new LookAroundGoal(this));
 	}
 
 	@Override
@@ -141,6 +140,8 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (--this.defendScanTimer <= 0) {
 				this.defendScanTimer = 10;
 				scanForMobAttacks();
+				scanForTargets();
+				giveUpFarChase();
 			}
 			if (this.isBusy() && this.isOnGround()) {
 				parkourTick();
@@ -156,6 +157,24 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 
 	private void applyAi() {
 		this.setAiDisabled(this.inventoryOpen || this.pauseTicks > 0);
+	}
+
+	private void scanForTargets() {
+		if (this.getTarget() != null || this.getHealth() < 8.0F
+				|| this.inventoryOpen || this.pauseTicks > 0) {
+			return;
+		}
+		LivingEntity monster = findNearestMonster(16.0D);
+		if (monster != null) {
+			this.setTarget(monster);
+		}
+	}
+
+	private void giveUpFarChase() {
+		LivingEntity target = this.getTarget();
+		if (target != null && this.squaredDistanceTo(target) > 400.0D) {
+			this.setTarget(null);
+		}
 	}
 
 	private void scanForMobAttacks() {
@@ -222,12 +241,12 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private void parkourTick() {
 		Vec3d velocity = this.getVelocity();
 		double horizontal = Math.hypot(velocity.x, velocity.z);
-		if (horizontal < 0.08D) {
+		if (horizontal < 0.05D) {
 			return;
 		}
 		Vec3d dir = new Vec3d(velocity.x / horizontal, 0.0D, velocity.z / horizontal);
 		BlockPos front = BlockPos.ofFloored(
-				this.getX() + dir.x * 0.7D, this.getY() + 0.05D, this.getZ() + dir.z * 0.7D);
+				this.getX() + dir.x * 0.6D, this.getY() + 0.05D, this.getZ() + dir.z * 0.6D);
 		BlockState frontFeet = this.getWorld().getBlockState(front);
 		BlockState frontHead = this.getWorld().getBlockState(front.up());
 		if (!frontFeet.isAir() && frontHead.isAir()) {
@@ -235,14 +254,26 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			this.jump();
 			return;
 		}
-		BlockPos gap = BlockPos.ofFloored(
-				this.getX() + dir.x * 1.4D, this.getY() + 0.05D, this.getZ() + dir.z * 1.4D);
-		boolean holeAhead = this.getWorld().getBlockState(gap).isAir()
-				&& this.getWorld().getBlockState(gap.up()).isAir()
-				&& this.getWorld().getBlockState(gap.down()).isAir();
-		if (holeAhead) {
-			this.setSprinting(true);
-			this.jump();
+		for (int d = 1; d <= 2; d++) {
+			BlockPos gapPos = BlockPos.ofFloored(
+					this.getX() + dir.x * d, this.getY() + 0.05D, this.getZ() + dir.z * d);
+			boolean gap = this.getWorld().getBlockState(gapPos).isAir()
+					&& this.getWorld().getBlockState(gapPos.up()).isAir()
+					&& this.getWorld().getBlockState(gapPos.down()).isAir();
+			if (!gap) {
+				continue;
+			}
+			BlockPos landing = BlockPos.ofFloored(
+					this.getX() + dir.x * (d + 1.6D), this.getY() + 0.05D, this.getZ() + dir.z * (d + 1.6D));
+			boolean landingOk = !this.getWorld().getBlockState(landing).isAir()
+					|| !this.getWorld().getBlockState(landing.down()).isAir();
+			if (landingOk) {
+				this.setSprinting(true);
+				this.jump();
+				this.setVelocity(velocity.add(dir.x * 0.18D, 0.0D, dir.z * 0.18D));
+				this.velocityModified = true;
+				return;
+			}
 		}
 	}
 
@@ -939,6 +970,9 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (--this.recalc <= 0) {
 				this.recalc = 10;
 				steve.getNavigation().startMovingTo(this.target, this.speed);
+				if (steve.getNavigation().isIdle()) {
+					steve.getMoveControl().moveTo(this.target.getX(), this.target.getY(), this.target.getZ(), this.speed);
+				}
 			}
 		}
 	}
@@ -1067,12 +1101,11 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		}
 
 		private void approach(BlockPos pos, double distSq) {
-			if (distSq <= 6.76D) {
-				steve.setSprinting(true);
-				steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, 1.3D);
-			} else {
-				steve.setSprinting(false);
-				steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, 1.1D);
+			double speed = distSq <= 6.76D ? 1.3D : 1.1D;
+			steve.setSprinting(distSq <= 6.76D);
+			steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, speed);
+			if (steve.getNavigation().isIdle()) {
+				steve.getMoveControl().moveTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, speed);
 			}
 		}
 	}
@@ -1269,6 +1302,64 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 				steve.swingHand(Hand.MAIN_HAND);
 				if (steve.tryAttack(this.target)) {
 					revengeStrikesLeft--;
+				}
+			}
+		}
+	}
+
+	class FleeGoal extends Goal {
+		private final AISteveEntity steve;
+		private HostileEntity threat;
+		private int recalc;
+
+		FleeGoal(AISteveEntity steve) {
+			this.steve = steve;
+			this.setControls(EnumSet.of(Goal.Control.MOVE, Goal.Control.LOOK));
+		}
+
+		@Override
+		public boolean canStart() {
+			if (steve.getHealth() > 8.0F) {
+				return false;
+			}
+			this.threat = (HostileEntity) steve.findNearestMonster(12.0D);
+			return this.threat != null;
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return steve.getHealth() < 12.0F && this.threat != null && this.threat.isAlive()
+					&& steve.squaredDistanceTo(this.threat) < 144.0D;
+		}
+
+		@Override
+		public void start() {
+			this.recalc = 0;
+			steve.setTarget(null);
+			if (steve.random.nextFloat() < 0.4F) {
+				steve.say("Мне страшно, отступаю!");
+			}
+		}
+
+		@Override
+		public void stop() {
+			this.threat = null;
+		}
+
+		@Override
+		public void tick() {
+			if (this.threat == null) {
+				return;
+			}
+			steve.setTarget(null);
+			if (--this.recalc <= 0) {
+				this.recalc = 10;
+				Vec3d away = steve.getPos().subtract(this.threat.getPos()).normalize().multiply(10.0D);
+				Vec3d dest = steve.getPos().add(away);
+				steve.setSprinting(true);
+				steve.getNavigation().startMovingTo(dest.x, dest.y, dest.z, 1.35D);
+				if (steve.getNavigation().isIdle()) {
+					steve.getMoveControl().moveTo(dest.x, dest.y, dest.z, 1.35D);
 				}
 			}
 		}
