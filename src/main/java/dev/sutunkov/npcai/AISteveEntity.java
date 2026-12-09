@@ -95,6 +95,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private int revengeStrikesLeft;
 	private int defendScanTimer;
 	private int creeperAlertCooldown;
+	private int pillarBaseY = Integer.MIN_VALUE;
 
 	public AISteveEntity(EntityType<? extends PathAwareEntity> type, World world) {
 		super(type, world);
@@ -571,8 +572,15 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			return;
 		}
 		if (containsAny(low, "добывай", "копай", "шахта", "mine")) {
-			orderMine();
-			say("Понял, пошёл добывать блоки!");
+			String pref = miningPrefFromText(low);
+			orderMine(pref);
+			if ("stone".equals(pref)) {
+				say("Ищу камень и руды. Если рядом нет — выкопаю вниз сам!");
+			} else if ("wood".equals(pref)) {
+				say("Понял, иду рубить дерево!");
+			} else {
+				say("Понял, пошёл добывать блоки!");
+			}
 			return;
 		}
 		if (containsAny(low, "выбрось", "выкинь", "drop")) {
@@ -760,9 +768,23 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	}
 
 	public void orderMine() {
+		orderMine("any");
+	}
+
+	public void orderMine(String pref) {
 		this.miningEnabled = true;
-		this.miningPreference = "any";
+		this.miningPreference = pref == null ? "any" : pref;
 		this.followEnabled = false;
+	}
+
+	private static String miningPrefFromText(String low) {
+		if (containsAny(low, "булыжник", "камен", "руд", "желез", "золот", "алмаз", "изумруд", "угол", "шахт", "глубин")) {
+			return "stone";
+		}
+		if (containsAny(low, "дерев", "бревн", "доск")) {
+			return "wood";
+		}
+		return "any";
 	}
 
 	public void orderDrop() {
@@ -1007,8 +1029,66 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		if (valuable != null) {
 			return valuable;
 		}
+		if ("stone".equals(this.miningPreference)) {
+			BlockPos below = center.down();
+			if (isSafeToDigDown(below)) {
+				return below;
+			}
+		}
 		return findMatchingBlock(center,
 				s -> s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE) || s.isOf(Blocks.DIRT));
+	}
+
+	private boolean isSafeToDigDown(BlockPos below) {
+		World world = this.getWorld();
+		BlockState state = world.getBlockState(below);
+		if (state.isAir() || state.getHardness(world, below) < 0.0F) {
+			return false;
+		}
+		BlockState under = world.getBlockState(below.down());
+		if (under.isAir() || under.isOf(Blocks.LAVA)) {
+			return false;
+		}
+		for (BlockPos pos : BlockPos.iterate(below.add(-2, -2, -2), below.add(2, 0, 2))) {
+			if (world.getBlockState(pos).isOf(Blocks.LAVA)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private void pillarUpTick() {
+		this.getNavigation().stop();
+		if (this.isOnGround()) {
+			this.pillarBaseY = this.getBlockPos().getY();
+			this.setSprinting(true);
+			this.jump();
+			return;
+		}
+		if (this.getVelocity().y > 0.05D || this.getY() < this.pillarBaseY + 1.0D) {
+			return;
+		}
+		ItemStack stack = null;
+		for (int i = 0; i < this.inventory.size(); i++) {
+			ItemStack st = this.inventory.getStack(i);
+			if (!st.isEmpty() && st.getItem() instanceof BlockItem) {
+				stack = st;
+				break;
+			}
+		}
+		if (stack == null) {
+			return;
+		}
+		BlockPos pos = BlockPos.ofFloored(this.getX(), this.pillarBaseY, this.getZ());
+		BlockState current = this.getWorld().getBlockState(pos);
+		if (current.isReplaceable() && this.getY() >= pos.getY() + 1.0D) {
+			BlockState placeState = ((BlockItem) stack.getItem()).getBlock().getDefaultState();
+			this.getWorld().setBlockState(pos, placeState);
+			stack.decrement(1);
+			this.pillarBaseY = pos.getY() + 1;
+			this.swingHand(Hand.MAIN_HAND);
+			this.playSound(placeState.getSoundGroup().getPlaceSound(), 0.7F, 1.0F);
+		}
 	}
 
 	private BlockPos findMatchingBlock(BlockPos center, Predicate<BlockState> predicate) {
@@ -1186,7 +1266,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 						&& Math.abs(pos.getX() + 0.5D - steve.getX()) < 1.2D
 						&& Math.abs(pos.getZ() + 0.5D - steve.getZ()) < 1.2D
 						&& pos.getY() > steve.getY()) {
-					steve.jump();
+					steve.pillarUpTick();
 				}
 				return;
 			}
