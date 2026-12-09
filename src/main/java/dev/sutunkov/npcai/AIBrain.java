@@ -91,7 +91,9 @@ public final class AIBrain {
 
 	private static void run(String context, Reply reply) {
 		String answer = null;
+		boolean attempted = false;
 		if (System.currentTimeMillis() >= nextRemoteAttemptAt) {
+			attempted = true;
 			try {
 				answer = requestRemote(context);
 			} catch (Exception e) {
@@ -102,10 +104,13 @@ public final class AIBrain {
 		}
 		if (answer == null || answer.isBlank()) {
 			answer = OfflineBrain.reply(context);
+			if (!attempted) {
+				answer = answer + " (мозг на перезарядке, полноценно отвечу через минуту)";
+			}
 		}
 		answer = answer.trim();
 		if (answer.length() > 350) {
-			answer = answer.substring(0, 200);
+			answer = answer.substring(0, 350);
 		}
 		final String text = answer;
 		reply.accept(text);
@@ -142,6 +147,7 @@ public final class AIBrain {
 	private static String postOpenAi(String context) throws Exception {
 		JsonObject body = new JsonObject();
 		body.addProperty("model", "openai");
+		body.addProperty("referrer", "npc-ai-mod");
 		JsonArray messages = new JsonArray();
 		messages.add(message("system", SYSTEM_PROMPT));
 		messages.add(message("user", context));

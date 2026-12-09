@@ -58,6 +58,7 @@ import net.minecraft.item.SwordItem;
 import net.minecraft.item.ToolItem;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.inventory.Inventory;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.ScreenHandlerType;
@@ -589,6 +590,10 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			}
 			return;
 		}
+		if (containsAny(low, "дай", "скинь", "отдай", "подай", "give")) {
+			orderGive(player, low);
+			return;
+		}
 
 		{
 			String mode = miningEnabled ? ", сейчас добываю блоки"
@@ -635,6 +640,94 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 				say(cleaned);
 			});
 		}
+	}
+
+	private void orderGive(ServerPlayerEntity player, String low) {
+		Predicate<ItemStack> filter = itemFilter(low);
+		List<Integer> matches = new ArrayList<>();
+		for (int i = 0; i < this.inventory.size(); i++) {
+			ItemStack st = this.inventory.getStack(i);
+			if (!st.isEmpty() && (filter == null || filter.test(st))) {
+				matches.add(i);
+			}
+		}
+		if (matches.isEmpty()) {
+			say(filter == null ? "У меня в инвентаре пусто, ничего не накопила."
+					: "У меня нет такого, извини, " + player.getName().getString() + ".");
+			return;
+		}
+		int limit = filter == null ? 2 : 4;
+		int given = 0;
+		for (int slot : matches) {
+			if (given >= limit) {
+				break;
+			}
+			ItemStack st = this.inventory.removeStack(slot);
+			if (!st.isEmpty()) {
+				throwToward(player, st);
+				given++;
+			}
+		}
+		say("Держи, " + player.getName().getString() + "! Лови!");
+	}
+
+	private static Predicate<ItemStack> itemFilter(String low) {
+		if (containsAny(low, "булыжник", "камен")) {
+			return st -> st.isOf(Items.COBBLESTONE) || st.isOf(Items.STONE) || st.isOf(Items.DEEPSLATE) || st.isOf(Items.COBBLED_DEEPSLATE);
+		}
+		if (containsAny(low, "земл", "гряз", "грунт")) {
+			return st -> st.isOf(Items.DIRT) || st.isOf(Items.COARSE_DIRT);
+		}
+		if (containsAny(low, "дерев", "бревн", "древес")) {
+			return st -> st.isIn(ItemTags.LOGS);
+		}
+		if (containsAny(low, "доск")) {
+			return st -> st.isIn(ItemTags.PLANKS);
+		}
+		if (containsAny(low, "палк")) {
+			return st -> st.isOf(Items.STICK);
+		}
+		if (containsAny(low, "песок", "песка", "песку")) {
+			return st -> st.isOf(Items.SAND) || st.isOf(Items.RED_SAND);
+		}
+		if (containsAny(low, "гравий")) {
+			return st -> st.isOf(Items.GRAVEL);
+		}
+		if (containsAny(low, "кремн")) {
+			return st -> st.isOf(Items.FLINT);
+		}
+		if (containsAny(low, "угол")) {
+			return st -> st.isOf(Items.COAL) || st.isOf(Items.CHARCOAL);
+		}
+		if (containsAny(low, "желез")) {
+			return st -> st.isOf(Items.RAW_IRON) || st.isOf(Items.IRON_INGOT);
+		}
+		if (containsAny(low, "золот")) {
+			return st -> st.isOf(Items.RAW_GOLD) || st.isOf(Items.GOLD_INGOT);
+		}
+		if (containsAny(low, "алмаз")) {
+			return st -> st.isOf(Items.DIAMOND);
+		}
+		if (containsAny(low, "изумруд")) {
+			return st -> st.isOf(Items.EMERALD);
+		}
+		if (containsAny(low, "еду", "еда", "поесть", "яблок")) {
+			return ItemStack::isFood;
+		}
+		return null;
+	}
+
+	private void throwToward(ServerPlayerEntity player, ItemStack stack) {
+		Vec3d from = this.getPos().add(0.0D, 1.2D, 0.0D);
+		Vec3d to = player.getPos().add(0.0D, 0.6D, 0.0D);
+		Vec3d dir = to.subtract(from);
+		double dist = dir.length();
+		double speed = Math.max(0.3D, Math.min(1.0D, 0.25D + dist * 0.12D));
+		Vec3d vel = dist > 0.5D ? dir.normalize().multiply(speed) : Vec3d.ZERO;
+		ItemEntity item = new ItemEntity(this.getWorld(), from.x, from.y, from.z, stack);
+		item.setVelocity(vel.x, vel.y + 0.08D, vel.z);
+		item.setPickupDelay(2);
+		this.getWorld().spawnEntity(item);
 	}
 
 	private static boolean containsAny(String text, String... words) {
