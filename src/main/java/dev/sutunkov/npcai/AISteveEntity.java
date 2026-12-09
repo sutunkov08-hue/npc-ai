@@ -1021,15 +1021,24 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			}
 		}
 		if ("stone".equals(this.miningPreference)) {
-			BlockPos found = findMatchingBlock(center,
-					s -> isValuable(s) || s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE));
+			Predicate<BlockState> stoneLike = st -> isValuable(st) || st.isOf(Blocks.STONE) || st.isOf(Blocks.DEEPSLATE);
+			BlockPos found = findExposedMatching(center, 8, 4, 8, stoneLike);
 			if (found != null) {
 				return found;
 			}
-			found = findMatchingBlockWide(center,
-					s -> isValuable(s) || s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE));
+			found = findExposedMatching(center, 16, 5, 16, stoneLike);
 			if (found != null) {
 				return found;
+			}
+			BlockPos buried = findMatchingBlock(center, stoneLike);
+			if (buried == null) {
+				buried = findMatchingBlockWide(center, stoneLike);
+			}
+			if (buried != null) {
+				BlockPos cover = findExposedCover(buried);
+				if (cover != null) {
+					return cover;
+				}
 			}
 			return null;
 		}
@@ -1038,7 +1047,66 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			return valuable;
 		}
 		return findMatchingBlock(center,
-				s -> s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE) || s.isOf(Blocks.DIRT));
+				s -> s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE) || s.isOf(Blocks.DIRT)
+						|| s.isOf(Blocks.GRASS_BLOCK) || s.isOf(Blocks.COARSE_DIRT) || s.isOf(Blocks.PODZOL)
+						|| s.isOf(Blocks.SAND) || s.isOf(Blocks.RED_SAND) || s.isOf(Blocks.GRAVEL));
+	}
+
+	private boolean isExposed(BlockPos pos) {
+		World world = this.getWorld();
+		for (Direction dir : Direction.values()) {
+			BlockState n = world.getBlockState(pos.offset(dir));
+			if (n.isAir() || n.isOf(Blocks.WATER) || n.isIn(BlockTags.LEAVES)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private BlockPos findExposedMatching(BlockPos center, int rx, int ry, int rz, Predicate<BlockState> predicate) {
+		BlockPos found = null;
+		double best = Double.MAX_VALUE;
+		for (BlockPos pos : BlockPos.iterateOutwards(center, rx, ry, rz)) {
+			BlockState state = this.getWorld().getBlockState(pos);
+			if (state.isAir() || pos.equals(center)) {
+				continue;
+			}
+			if (!predicate.test(state) || !isExposed(pos)) {
+				continue;
+			}
+			double dist = pos.getSquaredDistance(center);
+			if (dist < best) {
+				found = pos.toImmutable();
+				best = dist;
+			}
+		}
+		return found;
+	}
+
+	private BlockPos findExposedCover(BlockPos buried) {
+		for (int r = 1; r <= 2; r++) {
+			BlockPos best = null;
+			double bestDist = Double.MAX_VALUE;
+			for (BlockPos pos : BlockPos.iterate(buried.add(-r, -r, -r), buried.add(r, r, r))) {
+				BlockState state = this.getWorld().getBlockState(pos);
+				boolean cover = state.isOf(Blocks.DIRT) || state.isOf(Blocks.GRASS_BLOCK)
+						|| state.isOf(Blocks.COARSE_DIRT) || state.isOf(Blocks.PODZOL)
+						|| state.isOf(Blocks.SAND) || state.isOf(Blocks.RED_SAND)
+						|| state.isOf(Blocks.GRAVEL);
+				if (!cover || !isExposed(pos)) {
+					continue;
+				}
+				double dist = this.squaredDistanceTo(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D);
+				if (dist < bestDist) {
+					bestDist = dist;
+					best = pos.toImmutable();
+				}
+			}
+			if (best != null) {
+				return best;
+			}
+		}
+		return null;
 	}
 
 	private BlockPos findMatchingBlockWide(BlockPos center, Predicate<BlockState> predicate) {
