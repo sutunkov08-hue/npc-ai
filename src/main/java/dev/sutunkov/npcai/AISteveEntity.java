@@ -26,6 +26,7 @@ import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.EntityPose;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.CreeperEntity;
 import net.minecraft.entity.ai.goal.ActiveTargetGoal;
@@ -257,6 +258,9 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		boolean swimNow = this.isTouchingWater() && !this.getNavigation().isIdle();
 		this.setSwimming(swimNow);
 		if (swimNow) {
+			if (this.getPose() != EntityPose.SWIMMING) {
+				this.setPose(EntityPose.SWIMMING);
+			}
 			this.setSprinting(true);
 			BlockPos navTarget = this.getNavigation().getTargetPos();
 			if (navTarget != null) {
@@ -1241,6 +1245,12 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		@Override
 		public void tick() {
 			if (this.target == null) {
+				return;
+			}
+			double distSq = steve.squaredDistanceTo(this.target);
+			if (distSq < 6.25D) {
+				steve.getNavigation().stop();
+				steve.setSprinting(false);
 				return;
 			}
 			if (--this.recalc <= 0) {
