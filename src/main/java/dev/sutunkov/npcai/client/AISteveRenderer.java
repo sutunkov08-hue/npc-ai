@@ -1,12 +1,12 @@
 package dev.sutunkov.npcai.client;
 
 import dev.sutunkov.npcai.AISteveEntity;
+import net.minecraft.client.render.entity.BipedEntityRenderer;
 import net.minecraft.client.render.entity.EntityRendererFactory;
-import net.minecraft.client.render.entity.MobEntityRenderer;
 import net.minecraft.client.render.entity.model.PlayerEntityModel;
 import net.minecraft.util.Identifier;
 
-public class AISteveRenderer extends MobEntityRenderer<AISteveEntity, PlayerEntityModel<AISteveEntity>> {
+public class AISteveRenderer extends BipedEntityRenderer<AISteveEntity, PlayerEntityModel<AISteveEntity>> {
 
 	private static final Identifier STEVE_TEXTURE = new Identifier("minecraft", "textures/entity/steve.png");
 

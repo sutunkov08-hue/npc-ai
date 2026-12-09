@@ -3,12 +3,20 @@ package dev.sutunkov.npcai;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.EnumSet;
 
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.attribute.EntityAttribute;
+import net.minecraft.entity.attribute.EntityAttributeInstance;
+import net.minecraft.entity.attribute.EntityAttributeModifier;
+import net.minecraft.entity.ai.RangedAttackMob;
+import net.minecraft.entity.projectile.ArrowEntity;
+import net.minecraft.entity.projectile.PersistentProjectileEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.ItemEntity;
@@ -29,10 +37,19 @@ import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.PathAwareEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.inventory.SimpleInventory;
-import net.minecraft.item.FoodComponent;
+import net.minecraft.item.ArmorItem;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.item.FoodComponent;
+import net.minecraft.item.RangedWeaponItem;
+import net.minecraft.item.ShieldItem;
+import net.minecraft.item.SwordItem;
+import net.minecraft.item.ToolItem;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.screen.GenericContainerScreenHandler;
+import net.minecraft.screen.SimpleNamedScreenHandlerFactory;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundCategory;
@@ -46,7 +63,7 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
-public class AISteveEntity extends PathAwareEntity {
+public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 
 	private static final int MINE_TIME_TICKS = 45;
 
@@ -73,7 +90,8 @@ public class AISteveEntity extends PathAwareEntity {
 	@Override
 	protected void initGoals() {
 		this.goalSelector.add(0, new SwimGoal(this));
-		this.goalSelector.add(1, new MeleeAttackGoal(this, 1.15D, true));
+		this.goalSelector.add(1, new ShootBowGoal(this));
+		this.goalSelector.add(2, new MeleeAttackGoal(this, 1.15D, true));
 		this.goalSelector.add(2, new FollowPlayerGoal(this, 1.1D));
 		this.goalSelector.add(3, new MineGoal(this));
 		this.goalSelector.add(4, new PickupItemGoal(this, 1.1D));
@@ -177,6 +195,15 @@ public class AISteveEntity extends PathAwareEntity {
 	@Override
 	protected ActionResult interactMob(PlayerEntity player, Hand hand) {
 		ItemStack held = player.getStackInHand(hand);
+		if (player.isSneaking()) {
+			if (!this.getWorld().isClient) {
+				player.openHandledScreen(new SimpleNamedScreenHandlerFactory(
+						(syncId, playerInventory, p) ->
+								GenericContainerScreenHandler.createGeneric9x3(syncId, playerInventory, this.inventory),
+						Text.literal("Инвентарь Стива")));
+			}
+			return ActionResult.success(this.getWorld().isClient);
+		}
 		if (!held.isEmpty()) {
 			if (!this.getWorld().isClient) {
 				giveItem(held);
@@ -204,6 +231,7 @@ public class AISteveEntity extends PathAwareEntity {
 		}
 		held.decrement(taken);
 		this.playSound(SoundEvents.ENTITY_ITEM_PICKUP, 0.6F, 1.0F);
+		autoEquip();
 		String context = "Игрок дал мне предмет: " + itemName + (taken > 1 ? " (штук: " + taken + ")" : "")
 				+ ". Реагируй коротко, поблагодари.";
 		AIBrain.ask(context, this::say);
@@ -345,6 +373,182 @@ public class AISteveEntity extends PathAwareEntity {
 		}
 	}
 
+	@Override
+	public void equipStack(EquipmentSlot slot, ItemStack stack) {
+		super.equipStack(slot, stack);
+		if (slot == EquipmentSlot.MAINHAND) {
+			updateAttackDamage();
+		}
+	}
+
+	private void updateAttackDamage() {
+		if (this.getWorld().isClient) {
+			return;
+		}
+		EntityAttributeInstance attribute = this.getAttributeInstance(EntityAttributes.GENERIC_ATTACK_DAMAGE);
+		if (attribute == null) {
+			return;
+		}
+		double bonus = 0.0D;
+		for (Map.Entry<EntityAttribute, EntityAttributeModifier> entry
+				: this.getMainHandStack().getAttributeModifiers(EquipmentSlot.MAINHAND).entries()) {
+			if (entry.getKey() == EntityAttributes.GENERIC_ATTACK_DAMAGE) {
+				bonus += entry.getValue().getValue();
+			}
+		}
+		attribute.setBaseValue(3.0D + bonus);
+	}
+
+	private double damageBonus(ItemStack stack) {
+		double bonus = 0.0D;
+		for (Map.Entry<EntityAttribute, EntityAttributeModifier> entry
+				: stack.getAttributeModifiers(EquipmentSlot.MAINHAND).entries()) {
+			if (entry.getKey() == EntityAttributes.GENERIC_ATTACK_DAMAGE) {
+				bonus += entry.getValue().getValue();
+			}
+		}
+		return bonus;
+	}
+
+	private double armorValue(ItemStack stack, EquipmentSlot slot) {
+		double value = 0.0D;
+		for (Map.Entry<EntityAttribute, EntityAttributeModifier> entry
+				: stack.getAttributeModifiers(slot).entries()) {
+			if (entry.getKey() == EntityAttributes.GENERIC_ARMOR) {
+				value += entry.getValue().getValue();
+			}
+		}
+		return value;
+	}
+
+	private EquipmentSlot preferredSlot(ItemStack stack) {
+		if (stack.getItem() instanceof ArmorItem armor) {
+			return armor.getSlotType();
+		}
+		if (stack.getItem() instanceof ShieldItem) {
+			return EquipmentSlot.OFFHAND;
+		}
+		return EquipmentSlot.MAINHAND;
+	}
+
+	public void autoEquip() {
+		if (this.getWorld().isClient) {
+			return;
+		}
+		for (int i = 0; i < this.inventory.size(); i++) {
+			ItemStack stack = this.inventory.getStack(i);
+			if (stack.isEmpty()) {
+				continue;
+			}
+			EquipmentSlot slot = preferredSlot(stack);
+			if (slot == EquipmentSlot.OFFHAND) {
+				if (this.getEquippedStack(slot).isEmpty()) {
+					this.equipStack(slot, stack.split(1));
+				}
+				continue;
+			}
+			if (slot == EquipmentSlot.MAINHAND) {
+				Item item = stack.getItem();
+				if (item instanceof RangedWeaponItem) {
+					ItemStack main = this.getEquippedStack(EquipmentSlot.MAINHAND);
+					if (main.isEmpty() || main.getItem() instanceof RangedWeaponItem) {
+						swapToMainHand(i);
+					}
+					continue;
+				}
+				if (damageBonus(stack) > damageBonus(this.getEquippedStack(EquipmentSlot.MAINHAND))) {
+					swapToMainHand(i);
+				}
+				continue;
+			}
+			ItemStack current = this.getEquippedStack(slot);
+			if (current.isEmpty() || armorValue(stack, slot) > armorValue(current, slot)) {
+				ItemStack old = current.copy();
+				this.equipStack(slot, stack.split(1));
+				if (!old.isEmpty()) {
+					storeOrDrop(old);
+				}
+			}
+		}
+	}
+
+	private void swapToMainHand(int inventorySlot) {
+		ItemStack old = this.getEquippedStack(EquipmentSlot.MAINHAND).copy();
+		this.equipStack(EquipmentSlot.MAINHAND, this.inventory.getStack(inventorySlot).split(1));
+		if (!old.isEmpty()) {
+			storeOrDrop(old);
+		}
+	}
+
+	private void storeOrDrop(ItemStack stack) {
+		ItemStack leftover = this.inventory.addStack(stack);
+		if (!leftover.isEmpty()) {
+			dropStack(leftover);
+		}
+	}
+
+	public void equipFor(BlockState state) {
+		ItemStack main = this.getMainHandStack();
+		if (!main.isEmpty() && main.isSuitableFor(state)) {
+			return;
+		}
+		for (int i = 0; i < this.inventory.size(); i++) {
+			ItemStack stack = this.inventory.getStack(i);
+			if (!stack.isEmpty() && stack.isSuitableFor(state)) {
+				swapToMainHand(i);
+				return;
+			}
+		}
+	}
+
+	public boolean hasArrows() {
+		for (int i = 0; i < this.inventory.size(); i++) {
+			if (this.inventory.getStack(i).isOf(Items.ARROW)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void consumeArrow() {
+		for (int i = 0; i < this.inventory.size(); i++) {
+			ItemStack stack = this.inventory.getStack(i);
+			if (stack.isOf(Items.ARROW)) {
+				stack.decrement(1);
+				return;
+			}
+		}
+	}
+
+	@Override
+	public void attack(LivingEntity target, float pullProgress) {
+		if (!this.hasArrows() || !(this.getWorld() instanceof ServerWorld server)) {
+			return;
+		}
+		ArrowEntity arrow = new ArrowEntity(this.getWorld(), this);
+		double dx = target.getX() - this.getX();
+		double dy = target.getBodyY(0.3333D) - arrow.getY();
+		double dz = target.getZ() - this.getZ();
+		double horizontal = Math.sqrt(dx * dx + dz * dz);
+		arrow.setVelocity(dx, dy + horizontal * 0.2D, dz, 1.6F,
+				(float) (14 - this.getWorld().getDifficulty().getId() * 4));
+		arrow.pickupType = PersistentProjectileEntity.PickupPermission.ALLOWED;
+		this.consumeArrow();
+		this.playSound(SoundEvents.ENTITY_ARROW_SHOOT, 1.0F, 1.0F / (this.getRandom().nextFloat() * 0.4F + 0.8F));
+		server.spawnEntity(arrow);
+	}
+
+	private void damageHeldTool() {
+		ItemStack tool = this.getMainHandStack();
+		if (tool.isEmpty() || !(tool.getItem() instanceof ToolItem)) {
+			return;
+		}
+		if (tool.damage(1, this.random, null)) {
+			this.playSound(SoundEvents.ENTITY_ITEM_BREAK, 0.8F, 0.8F + this.random.nextFloat() * 0.4F);
+			this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+		}
+	}
+
 	public boolean isBusy() {
 		return this.followEnabled || this.miningEnabled || this.dropRequested;
 	}
@@ -420,7 +624,7 @@ public class AISteveEntity extends PathAwareEntity {
 		}
 		BlockState state = this.getWorld().getBlockState(pos);
 		BlockEntity blockEntity = this.getWorld().getBlockEntity(pos);
-		List<ItemStack> drops = Block.getDroppedStacks(state, server, pos, blockEntity, this, ItemStack.EMPTY);
+		List<ItemStack> drops = Block.getDroppedStacks(state, server, pos, blockEntity, this, this.getMainHandStack());
 		this.getWorld().breakBlock(pos, false, this);
 		this.getWorld().syncWorldEvent(null, 2001, pos, Block.getRawIdFromState(state));
 		for (ItemStack drop : drops) {
@@ -429,6 +633,7 @@ public class AISteveEntity extends PathAwareEntity {
 				dropStack(leftover);
 			}
 		}
+		damageHeldTool();
 	}
 
 	class FollowPlayerGoal extends Goal {
@@ -509,6 +714,9 @@ public class AISteveEntity extends PathAwareEntity {
 		@Override
 		public void start() {
 			this.progress = 0;
+			if (this.targetBlock != null) {
+				equipFor(steve.getWorld().getBlockState(this.targetBlock));
+			}
 		}
 
 		@Override
@@ -545,12 +753,16 @@ public class AISteveEntity extends PathAwareEntity {
 				server.spawnParticles(ParticleTypes.CRIT, pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D,
 						2, 0.2D, 0.2D, 0.2D, 0.02D);
 			}
-			if (this.progress >= MINE_TIME_TICKS) {
+			if (this.progress >= mineTime(steve.getWorld().getBlockState(pos))) {
 				breakBlockToInventory(pos);
 				this.progress = 0;
 				this.targetBlock = null;
 				this.cooldown = 10;
 			}
+		}
+
+		private int mineTime(BlockState state) {
+			return steve.getMainHandStack().isSuitableFor(state) ? 12 : MINE_TIME_TICKS;
 		}
 
 		private void approach(BlockPos pos, double distSq) {
@@ -631,6 +843,7 @@ public class AISteveEntity extends PathAwareEntity {
 			}
 			steve.getWorld().playSound(null, steve.getBlockPos(), SoundEvents.ENTITY_ITEM_PICKUP,
 					SoundCategory.PLAYERS, 0.3F, 1.0F);
+			steve.autoEquip();
 		}
 	}
 
@@ -701,6 +914,56 @@ public class AISteveEntity extends PathAwareEntity {
 			}
 			this.foodSlot = -1;
 			return null;
+		}
+	}
+
+	class ShootBowGoal extends Goal {
+		private final AISteveEntity steve;
+		private LivingEntity target;
+		private int cooldown = 20;
+
+		ShootBowGoal(AISteveEntity steve) {
+			this.steve = steve;
+			this.setControls(EnumSet.of(Goal.Control.MOVE, Goal.Control.LOOK));
+		}
+
+		@Override
+		public boolean canStart() {
+			if (!steve.getMainHandStack().isOf(Items.BOW) || !steve.hasArrows()) {
+				return false;
+			}
+			this.target = steve.getTarget();
+			return this.target != null && this.target.isAlive();
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return this.target != null && this.target.isAlive()
+					&& steve.getMainHandStack().isOf(Items.BOW);
+		}
+
+		@Override
+		public void stop() {
+			this.target = null;
+		}
+
+		@Override
+		public void tick() {
+			LivingEntity t = steve.getTarget();
+			if (t == null) {
+				return;
+			}
+			steve.getLookControl().lookAt(t, 30.0F, 30.0F);
+			if (steve.squaredDistanceTo(t) > 100.0D) {
+				steve.getNavigation().startMovingTo(t, 1.1D);
+				return;
+			}
+			steve.getNavigation().stop();
+			if (--this.cooldown <= 0) {
+				this.cooldown = 40;
+				steve.swingHand(Hand.MAIN_HAND);
+				steve.attack(t, 1.0F);
+			}
 		}
 	}
 
