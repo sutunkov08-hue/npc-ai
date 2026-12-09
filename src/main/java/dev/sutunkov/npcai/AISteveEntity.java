@@ -1,0 +1,685 @@
+package dev.sutunkov.npcai;
+
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.EnumSet;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityType;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.ai.goal.ActiveTargetGoal;
+import net.minecraft.entity.ai.goal.Goal;
+import net.minecraft.entity.ai.goal.LookAroundGoal;
+import net.minecraft.entity.ai.goal.LookAtEntityGoal;
+import net.minecraft.entity.ai.goal.MeleeAttackGoal;
+import net.minecraft.entity.ai.goal.RevengeGoal;
+import net.minecraft.entity.ai.goal.SwimGoal;
+import net.minecraft.entity.ai.goal.WanderAroundFarGoal;
+import net.minecraft.entity.attribute.DefaultAttributeContainer;
+import net.minecraft.entity.attribute.EntityAttributes;
+import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.mob.HostileEntity;
+import net.minecraft.entity.mob.MobEntity;
+import net.minecraft.entity.mob.PathAwareEntity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.FoodComponent;
+import net.minecraft.item.ItemStack;
+import net.minecraft.particle.ParticleTypes;
+import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.sound.SoundCategory;
+import net.minecraft.sound.SoundEvent;
+import net.minecraft.sound.SoundEvents;
+import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
+
+public class AISteveEntity extends PathAwareEntity {
+
+	private static final int MINE_TIME_TICKS = 45;
+
+	private final SimpleInventory inventory = new SimpleInventory(27);
+
+	private boolean followEnabled;
+	private boolean miningEnabled;
+	private boolean dropRequested;
+	private int ambientTimer = (60 + this.random.nextInt(120)) * 20;
+
+	public AISteveEntity(EntityType<? extends PathAwareEntity> type, World world) {
+		super(type, world);
+	}
+
+	public static DefaultAttributeContainer.Builder createAiSteveAttributes() {
+		return MobEntity.createMobAttributes()
+				.add(EntityAttributes.GENERIC_MAX_HEALTH, 20.0D)
+				.add(EntityAttributes.GENERIC_MOVEMENT_SPEED, 0.3D)
+				.add(EntityAttributes.GENERIC_ATTACK_DAMAGE, 3.0D)
+				.add(EntityAttributes.GENERIC_FOLLOW_RANGE, 48.0D)
+				.add(EntityAttributes.GENERIC_ATTACK_KNOCKBACK, 0.5D);
+	}
+
+	@Override
+	protected void initGoals() {
+		this.goalSelector.add(0, new SwimGoal(this));
+		this.goalSelector.add(1, new MeleeAttackGoal(this, 1.15D, true));
+		this.goalSelector.add(2, new FollowPlayerGoal(this, 1.1D));
+		this.goalSelector.add(3, new MineGoal(this));
+		this.goalSelector.add(4, new PickupItemGoal(this, 1.1D));
+		this.goalSelector.add(5, new EatToHealGoal(this));
+		this.goalSelector.add(6, new ThrowItemGoal(this));
+		this.goalSelector.add(7, new WanderAroundFarGoal(this, 1.0D));
+		this.goalSelector.add(8, new LookAtEntityGoal(this, PlayerEntity.class, 8.0F));
+		this.goalSelector.add(9, new LookAroundGoal(this));
+
+		this.targetSelector.add(1, new RevengeGoal(this));
+		this.targetSelector.add(2, new ActiveTargetGoal<>(this, HostileEntity.class, true));
+	}
+
+	@Override
+	public void tick() {
+		super.tick();
+		if (!this.getWorld().isClient) {
+			if (--this.ambientTimer <= 0) {
+				this.ambientTimer = (60 + this.random.nextInt(120)) * 20;
+				if (this.random.nextFloat() < 0.5F) {
+					ambientChat();
+				}
+			}
+		}
+	}
+
+	@Override
+	public boolean damage(DamageSource source, float amount) {
+		boolean hurt = super.damage(source, amount);
+		if (hurt && !this.getWorld().isClient && this.random.nextFloat() < 0.4F) {
+			Entity attacker = source.getAttacker();
+			String who = attacker != null ? attacker.getName().getString() : "кто-то";
+			String context = "Меня ударил " + who + ", у меня осталось " + (int) this.getHealth()
+					+ " HP. Реагируй коротко.";
+			AIBrain.ask(context, this::say);
+		}
+		if (hurt && !this.getWorld().isClient && source.getAttacker() instanceof HostileEntity hostile) {
+			this.setTarget(hostile);
+		}
+		return hurt;
+	}
+
+	@Override
+	protected SoundEvent getAmbientSound() {
+		return SoundEvents.ENTITY_PLAYER_BREATH;
+	}
+
+	@Override
+	protected SoundEvent getHurtSound(DamageSource source) {
+		return SoundEvents.ENTITY_PLAYER_HURT;
+	}
+
+	@Override
+	protected SoundEvent getDeathSound() {
+		return SoundEvents.ENTITY_PLAYER_DEATH;
+	}
+
+	@Override
+	public boolean canImmediatelyDespawn(double distanceSquared) {
+		return false;
+	}
+
+	@Override
+	protected ActionResult interactMob(PlayerEntity player, Hand hand) {
+		if (!this.getWorld().isClient) {
+			this.followEnabled = !this.followEnabled;
+			if (this.followEnabled) {
+				this.miningEnabled = false;
+			}
+			say(this.followEnabled ? "Иду за тобой!" : "Стою здесь.");
+		}
+		return ActionResult.success(this.getWorld().isClient);
+	}
+
+	@Override
+	public void onDeath(DamageSource source) {
+		super.onDeath(source);
+		if (!this.getWorld().isClient) {
+			dropWholeInventory();
+		}
+	}
+
+	public void say(String text) {
+		if (text == null || text.isBlank() || !(this.getWorld() instanceof ServerWorld server)) {
+			return;
+		}
+		String message = text.length() > 180 ? text.substring(0, 180) : text;
+		server.getServer().execute(() ->
+				server.getServer().getPlayerManager().broadcast(Text.literal("<Стив> " + message), false));
+	}
+
+	private int itemCount() {
+		int count = 0;
+		for (int i = 0; i < this.inventory.size(); i++) {
+			count += this.inventory.getStack(i).getCount();
+		}
+		return count;
+	}
+
+	private void ambientChat() {
+		String time = this.getWorld().isNight() ? "ночь" : "день";
+		boolean rain = this.getWorld().isRaining();
+		String biome = this.getWorld().getBiome(this.getBlockPos()).getKey()
+				.map(k -> k.getValue().getPath()).orElse("неизвестный биом");
+		String context = "Ты стоишь в Майнкрафте: " + time + (rain ? ", идёт дождь" : ", ясно")
+				+ ", биом: " + biome + ", здоровье " + (int) this.getHealth() + "/20"
+				+ ", предметов в инвентаре " + itemCount()
+				+ ". Скажи что-нибудь короткое от первого лица об этом.";
+		AIBrain.ask(context, this::say);
+	}
+
+	public static void onPlayerChat(ServerPlayerEntity player, String message) {
+		List<AISteveEntity> steves = player.getWorld().getEntitiesByClass(AISteveEntity.class,
+				player.getBoundingBox().expand(48), AISteveEntity::isAlive);
+		steves.stream()
+				.min(Comparator.comparingDouble(s -> s.squaredDistanceTo(player)))
+				.ifPresent(steve -> steve.handleChat(player, message));
+	}
+
+	private void handleChat(ServerPlayerEntity player, String message) {
+		String low = message.toLowerCase(Locale.ROOT).trim();
+		String name = player.getName().getString();
+		boolean addressed = low.contains("стив") || low.contains("steve");
+
+		if (containsAny(low, "иди сюда", "ко мне", "сюда", "follow")) {
+			orderFollow();
+			say("Иду за тобой, " + name + "!");
+			return;
+		}
+		if (containsAny(low, "стой", "жди", "стоп", "остановись", "stay")) {
+			orderStay();
+			say("Стою. Жду команд.");
+			return;
+		}
+		if (containsAny(low, "добывай", "копай", "шахта", "mine")) {
+			orderMine();
+			say("Понял, пошёл добывать блоки!");
+			return;
+		}
+		if (containsAny(low, "выбрось", "выкинь", "drop")) {
+			orderDrop();
+			say("Секунду, выбрасываю лишнее.");
+			return;
+		}
+		if (containsAny(low, "атакуй", "бей", "дерись", "attack")) {
+			LivingEntity target = findNearestMonster(24.0D);
+			if (target != null) {
+				this.setTarget(target);
+				say("Атакую " + target.getName().getString() + "!");
+			} else {
+				say("Рядом монстров не вижу.");
+			}
+			return;
+		}
+
+		if (addressed || low.endsWith("?") || this.random.nextFloat() < 0.35F) {
+			String mode = miningEnabled ? ", сейчас добываю блоки"
+					: (followEnabled ? ", иду за игроком" : ", свободно гуляю");
+			String context = "Игрок " + name + " написал в чат: \"" + message + "\". Он стоит рядом с тобой."
+					+ " Твоё состояние: здоровье " + (int) this.getHealth() + "/20" + mode
+					+ ". Ответь ему коротко.";
+			AIBrain.ask(context, this::say);
+		}
+	}
+
+	private static boolean containsAny(String text, String... words) {
+		for (String word : words) {
+			if (text.contains(word)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private LivingEntity findNearestMonster(double range) {
+		Box box = this.getBoundingBox().expand(range);
+		return this.getWorld().getEntitiesByClass(HostileEntity.class, box, e -> e.isAlive())
+				.stream()
+				.min(Comparator.comparingDouble(this::squaredDistanceTo))
+				.map(e -> (LivingEntity) e)
+				.orElse(null);
+	}
+
+	public void orderFollow() {
+		this.followEnabled = true;
+		this.miningEnabled = false;
+	}
+
+	public void orderStay() {
+		this.followEnabled = false;
+		this.miningEnabled = false;
+		this.getNavigation().stop();
+	}
+
+	public void orderMine() {
+		this.miningEnabled = true;
+		this.followEnabled = false;
+	}
+
+	public void orderDrop() {
+		this.dropRequested = true;
+	}
+
+	public void orderAttack() {
+		LivingEntity target = findNearestMonster(24.0D);
+		if (target != null) {
+			this.setTarget(target);
+		}
+	}
+
+	public boolean isBusy() {
+		return this.followEnabled || this.miningEnabled || this.dropRequested;
+	}
+
+	private boolean inventoryEmpty() {
+		for (int i = 0; i < this.inventory.size(); i++) {
+			if (!this.inventory.getStack(i).isEmpty()) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private void dropWholeInventory() {
+		for (int i = 0; i < this.inventory.size(); i++) {
+			ItemStack stack = this.inventory.getStack(i);
+			if (!stack.isEmpty()) {
+				dropStack(stack);
+				this.inventory.setStack(i, ItemStack.EMPTY);
+			}
+		}
+	}
+
+	private static boolean isValuable(BlockState state) {
+		Block block = state.getBlock();
+		return block == Blocks.COAL_ORE || block == Blocks.DEEPSLATE_COAL_ORE
+				|| block == Blocks.IRON_ORE || block == Blocks.DEEPSLATE_IRON_ORE
+				|| block == Blocks.COPPER_ORE || block == Blocks.DEEPSLATE_COPPER_ORE
+				|| block == Blocks.GOLD_ORE || block == Blocks.DEEPSLATE_GOLD_ORE
+				|| block == Blocks.DIAMOND_ORE || block == Blocks.DEEPSLATE_DIAMOND_ORE
+				|| block == Blocks.EMERALD_ORE || block == Blocks.DEEPSLATE_EMERALD_ORE
+				|| block == Blocks.LAPIS_ORE || block == Blocks.DEEPSLATE_LAPIS_ORE
+				|| block == Blocks.REDSTONE_ORE || block == Blocks.DEEPSLATE_REDSTONE_ORE
+				|| state.isIn(BlockTags.LOGS);
+	}
+
+	private BlockPos findMineableBlock() {
+		BlockPos center = this.getBlockPos();
+		BlockPos valuable = findNearestBlock(center, true);
+		if (valuable != null) {
+			return valuable;
+		}
+		return findNearestBlock(center, false);
+	}
+
+	private BlockPos findNearestBlock(BlockPos center, boolean onlyValuable) {
+		BlockPos found = null;
+		double best = Double.MAX_VALUE;
+		for (BlockPos pos : BlockPos.iterateOutwards(center, 8, 4, 8)) {
+			BlockState state = this.getWorld().getBlockState(pos);
+			if (state.isAir() || pos.equals(center)) {
+				continue;
+			}
+			boolean valuable = isValuable(state);
+			if (valuable != onlyValuable) {
+				continue;
+			}
+			if (!onlyValuable && !state.isOf(Blocks.STONE) && !state.isOf(Blocks.DEEPSLATE) && !state.isOf(Blocks.DIRT)) {
+				continue;
+			}
+			double dist = pos.getSquaredDistance(center);
+			if (dist < best) {
+				found = pos.toImmutable();
+				best = dist;
+			}
+		}
+		return found;
+	}
+
+	private void breakBlockToInventory(BlockPos pos) {
+		if (!(this.getWorld() instanceof ServerWorld server)) {
+			return;
+		}
+		BlockState state = this.getWorld().getBlockState(pos);
+		BlockEntity blockEntity = this.getWorld().getBlockEntity(pos);
+		List<ItemStack> drops = Block.getDroppedStacks(state, server, pos, blockEntity, this, ItemStack.EMPTY);
+		this.getWorld().breakBlock(pos, false, this);
+		this.getWorld().syncWorldEvent(null, 2001, pos, Block.getRawIdFromState(state));
+		for (ItemStack drop : drops) {
+			ItemStack leftover = this.inventory.addStack(drop);
+			if (!leftover.isEmpty()) {
+				dropStack(leftover);
+			}
+		}
+	}
+
+	class FollowPlayerGoal extends Goal {
+		private final AISteveEntity steve;
+		private final double speed;
+		private PlayerEntity target;
+		private int recalc;
+
+		FollowPlayerGoal(AISteveEntity steve, double speed) {
+			this.steve = steve;
+			this.speed = speed;
+			this.setControls(EnumSet.of(Goal.Control.MOVE));
+		}
+
+		@Override
+		public boolean canStart() {
+			if (!followEnabled) {
+				return false;
+			}
+			this.target = steve.getWorld().getClosestPlayer(steve, 32.0D);
+			return this.target != null && steve.squaredDistanceTo(this.target) > 16.0D;
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return followEnabled && this.target != null && this.target.isAlive();
+		}
+
+		@Override
+		public void start() {
+			this.recalc = 0;
+		}
+
+		@Override
+		public void stop() {
+			this.target = null;
+			steve.getNavigation().stop();
+		}
+
+		@Override
+		public void tick() {
+			if (this.target == null) {
+				return;
+			}
+			if (--this.recalc <= 0) {
+				this.recalc = 10;
+				steve.getNavigation().startMovingTo(this.target, this.speed);
+			}
+		}
+	}
+
+	class MineGoal extends Goal {
+		private final AISteveEntity steve;
+		private BlockPos targetBlock;
+		private int progress;
+		private int cooldown;
+
+		MineGoal(AISteveEntity steve) {
+			this.steve = steve;
+			this.setControls(EnumSet.of(Goal.Control.MOVE, Goal.Control.LOOK));
+		}
+
+		@Override
+		public boolean canStart() {
+			if (!miningEnabled || this.cooldown > 0) {
+				return false;
+			}
+			this.targetBlock = findMineableBlock();
+			return this.targetBlock != null;
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return miningEnabled && this.targetBlock != null
+					&& !steve.getWorld().getBlockState(this.targetBlock).isAir();
+		}
+
+		@Override
+		public void start() {
+			this.progress = 0;
+		}
+
+		@Override
+		public void stop() {
+			this.progress = 0;
+			if (this.cooldown > 0) {
+				this.cooldown--;
+			}
+			this.targetBlock = null;
+		}
+
+		@Override
+		public void tick() {
+			if (this.cooldown > 0) {
+				this.cooldown--;
+			}
+			if (this.targetBlock == null) {
+				return;
+			}
+			BlockPos pos = this.targetBlock;
+			double distSq = pos.getSquaredDistance(steve.getX(), steve.getY(), steve.getZ());
+			steve.getLookControl().lookAt(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D);
+			if (distSq > 16.0D) {
+				steve.getNavigation().startMovingTo(pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, 1.1D);
+				return;
+			}
+			steve.getNavigation().stop();
+			this.progress++;
+			if (this.progress % 5 == 0) {
+				steve.swingHand(Hand.MAIN_HAND);
+			}
+			if (steve.getWorld() instanceof ServerWorld server && this.progress % 4 == 0) {
+				server.spawnParticles(ParticleTypes.CRIT, pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D,
+						2, 0.2D, 0.2D, 0.2D, 0.02D);
+			}
+			if (this.progress >= MINE_TIME_TICKS) {
+				breakBlockToInventory(pos);
+				this.progress = 0;
+				this.targetBlock = null;
+				this.cooldown = 10;
+			}
+		}
+	}
+
+	class PickupItemGoal extends Goal {
+		private final AISteveEntity steve;
+		private final double speed;
+		private ItemEntity targetItem;
+
+		PickupItemGoal(AISteveEntity steve, double speed) {
+			this.steve = steve;
+			this.speed = speed;
+			this.setControls(EnumSet.of(Goal.Control.MOVE));
+		}
+
+		@Override
+		public boolean canStart() {
+			this.targetItem = findItem();
+			return this.targetItem != null;
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return this.targetItem != null && this.targetItem.isAlive();
+		}
+
+		@Override
+		public void stop() {
+			this.targetItem = null;
+		}
+
+		@Override
+		public void tick() {
+			if (this.targetItem == null) {
+				return;
+			}
+			if (steve.squaredDistanceTo(this.targetItem) < 1.2D) {
+				collect(this.targetItem);
+				this.targetItem = null;
+				return;
+			}
+			steve.getNavigation().startMovingTo(this.targetItem, this.speed);
+		}
+
+		private ItemEntity findItem() {
+			List<ItemEntity> items = steve.getWorld().getEntitiesByClass(ItemEntity.class,
+					steve.getBoundingBox().expand(8.0D), e -> e.isAlive() && !e.cannotPickup());
+			return items.stream()
+					.min(Comparator.comparingDouble(steve::squaredDistanceTo))
+					.orElse(null);
+		}
+
+		private void collect(ItemEntity item) {
+			ItemStack stack = item.getStack().copy();
+			ItemStack leftover = inventory.addStack(stack);
+			if (leftover.isEmpty()) {
+				item.discard();
+			} else {
+				item.setStack(leftover);
+			}
+			steve.getWorld().playSound(null, steve.getBlockPos(), SoundEvents.ENTITY_ITEM_PICKUP,
+					SoundCategory.PLAYERS, 0.3F, 1.0F);
+		}
+	}
+
+	class EatToHealGoal extends Goal {
+		private final AISteveEntity steve;
+		private ItemStack food;
+		private int foodSlot = -1;
+		private int ticks;
+
+		EatToHealGoal(AISteveEntity steve) {
+			this.steve = steve;
+			this.setControls(EnumSet.of(Goal.Control.MOVE, Goal.Control.LOOK));
+		}
+
+		@Override
+		public boolean canStart() {
+			if (steve.getHealth() >= steve.getMaxHealth() - 4.0F) {
+				return false;
+			}
+			this.food = findFood();
+			return this.food != null;
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return this.food != null && !this.food.isEmpty() && steve.getHealth() < steve.getMaxHealth();
+		}
+
+		@Override
+		public void start() {
+			this.ticks = 0;
+		}
+
+		@Override
+		public void stop() {
+			this.food = null;
+			this.foodSlot = -1;
+		}
+
+		@Override
+		public void tick() {
+			steve.getNavigation().stop();
+			this.ticks++;
+			if (this.ticks % 5 == 0) {
+				steve.swingHand(Hand.MAIN_HAND);
+			}
+			if (this.ticks >= 32) {
+				FoodComponent component = this.food.getItem().getFoodComponent();
+				if (component != null) {
+					steve.heal(Math.max(2.0F, component.getHunger()));
+				}
+				steve.playSound(SoundEvents.ENTITY_GENERIC_EAT, 1.0F, 1.0F);
+				if (this.foodSlot >= 0) {
+					inventory.removeStack(this.foodSlot, 1);
+				}
+				this.food = null;
+				this.foodSlot = -1;
+			}
+		}
+
+		private ItemStack findFood() {
+			for (int i = 0; i < inventory.size(); i++) {
+				ItemStack stack = inventory.getStack(i);
+				if (!stack.isEmpty() && stack.isFood()) {
+					this.foodSlot = i;
+					return stack;
+				}
+			}
+			this.foodSlot = -1;
+			return null;
+		}
+	}
+
+	class ThrowItemGoal extends Goal {
+		private final AISteveEntity steve;
+		private int ticks;
+
+		ThrowItemGoal(AISteveEntity steve) {
+			this.steve = steve;
+			this.setControls(EnumSet.of(Goal.Control.MOVE));
+		}
+
+		@Override
+		public boolean canStart() {
+			return dropRequested && !inventoryEmpty();
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return dropRequested && !inventoryEmpty() && this.ticks < 80;
+		}
+
+		@Override
+		public void start() {
+			this.ticks = 0;
+		}
+
+		@Override
+		public void stop() {
+			if (inventoryEmpty()) {
+				dropRequested = false;
+			}
+		}
+
+		@Override
+		public void tick() {
+			steve.getNavigation().stop();
+			this.ticks++;
+			if (this.ticks % 8 != 0) {
+				return;
+			}
+			for (int i = 0; i < inventory.size(); i++) {
+				ItemStack stack = inventory.getStack(i);
+				if (stack.isEmpty()) {
+					continue;
+				}
+				ItemStack one = stack.split(1);
+				ItemEntity dropped = steve.dropStack(one);
+				if (dropped != null) {
+					Vec3d dir = steve.getRotationVector();
+					dropped.setVelocity(dir.x * 0.3D, 0.3D, dir.z * 0.3D);
+					dropped.setPickupDelay(40);
+				}
+				steve.swingHand(Hand.MAIN_HAND);
+				break;
+			}
+			if (inventoryEmpty()) {
+				dropRequested = false;
+				say("Всё выбросил.");
+			}
+		}
+	}
+}

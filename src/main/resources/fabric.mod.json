@@ -9,6 +9,7 @@
 	],
 	"license": "MIT",
 	"environment": "*",
+	"icon": "assets/npcai/icon.png",
 	"entrypoints": {
 		"main": [
 			"dev.sutunkov.npcai.NpcAiMod"

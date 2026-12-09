@@ -1,0 +1,145 @@
+package dev.sutunkov.npcai;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class AIBrain {
+
+	public static final String SYSTEM_PROMPT =
+			"Ты — Стив, дружелюбный NPC внутри игры Minecraft. Ты живёшь в мире игры и общаешься с игроками в чате. "
+			+ "Отвечай ТОЛЬКО по-русски, одной короткой фразой до 15 слов, от первого лица. "
+			+ "Никогда не упоминай, что ты языковая модель или нейросеть. "
+			+ "Ты умеешь ходить, бить монстров, добывать блоки, подбирать предметы и лечиться едой.";
+
+	private static final String ENDPOINT = "https://text.pollinations.ai/";
+	private static final Gson GSON = new Gson();
+	private static final HttpClient HTTP = HttpClient.newBuilder()
+			.connectTimeout(Duration.ofSeconds(5))
+			.build();
+	private static final ExecutorService EXEC = Executors.newSingleThreadExecutor(r -> {
+		Thread t = new Thread(r, "npcai-brain");
+		t.setDaemon(true);
+		return t;
+	});
+	private static final AtomicInteger PENDING = new AtomicInteger();
+
+	public interface Reply {
+		void accept(String text);
+	}
+
+	private AIBrain() {
+	}
+
+	public static void ask(String context, Reply reply) {
+		if (PENDING.getAndIncrement() > 0) {
+			PENDING.decrementAndGet();
+			reply.accept(OfflineBrain.reply(context));
+			return;
+		}
+		EXEC.submit(() -> {
+			String answer = null;
+			try {
+				answer = requestRemote(context);
+			} catch (Exception e) {
+				answer = null;
+			}
+			PENDING.decrementAndGet();
+			if (answer == null || answer.isBlank()) {
+				answer = OfflineBrain.reply(context);
+			}
+			answer = answer.trim();
+			if (answer.length() > 200) {
+				answer = answer.substring(0, 200);
+			}
+			final String text = answer;
+			reply.accept(text);
+		});
+	}
+
+	private static String requestRemote(String context) {
+		String viaPost = null;
+		try {
+			viaPost = postChat(context);
+		} catch (Exception ignored) {
+		}
+		if (viaPost != null && !viaPost.isBlank()) {
+			return viaPost;
+		}
+		try {
+			return getSimple(context);
+		} catch (Exception ignored) {
+			return null;
+		}
+	}
+
+	private static String postChat(String context) throws Exception {
+		JsonObject body = new JsonObject();
+		body.addProperty("model", "openai");
+		body.addProperty("private", true);
+		JsonArray messages = new JsonArray();
+		messages.add(message("system", SYSTEM_PROMPT));
+		messages.add(message("user", context));
+		body.add("messages", messages);
+
+		HttpRequest request = HttpRequest.newBuilder(URI.create(ENDPOINT))
+				.timeout(Duration.ofSeconds(20))
+				.header("Content-Type", "application/json")
+				.POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)))
+				.build();
+		HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+		if (response.statusCode() != 200) {
+			return null;
+		}
+		String raw = response.body().trim();
+		if (!raw.startsWith("{")) {
+			return raw;
+		}
+		JsonObject obj = GSON.fromJson(raw, JsonObject.class);
+		if (obj == null) {
+			return null;
+		}
+		JsonArray choices = obj.getAsJsonArray("choices");
+		if (choices == null || choices.isEmpty()) {
+			return null;
+		}
+		JsonObject msg = choices.get(0).getAsJsonObject().getAsJsonObject("message");
+		if (msg == null || msg.get("content") == null) {
+			return null;
+		}
+		return msg.get("content").getAsString();
+	}
+
+	private static String getSimple(String context) throws Exception {
+		String prompt = SYSTEM_PROMPT + "\n\n" + context + "\n\nОтветь одной короткой фразой на русском.";
+		String url = ENDPOINT + URLEncoder.encode(prompt, StandardCharsets.UTF_8)
+				+ "?model=openai&private=true";
+		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+				.timeout(Duration.ofSeconds(20))
+				.GET()
+				.build();
+		HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+		if (response.statusCode() != 200) {
+			return null;
+		}
+		return response.body().trim();
+	}
+
+	private static JsonObject message(String role, String content) {
+		JsonObject o = new JsonObject();
+		o.addProperty("role", role);
+		o.addProperty("content", content);
+		return o;
+	}
+}
