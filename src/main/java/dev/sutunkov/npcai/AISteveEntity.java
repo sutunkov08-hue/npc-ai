@@ -384,8 +384,55 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		String context = "Ты стоишь в Майнкрафте: " + time + (rain ? ", идёт дождь" : ", ясно")
 				+ ", биом: " + biome + ", здоровье " + (int) this.getHealth() + "/20"
 				+ ", в инвентаре: " + inventorySummary()
+				+ ". Ты видишь: " + describeSurroundings()
 				+ ". Скажи что-нибудь короткое от первого лица об этом.";
 		AIBrain.ask(context, this::say);
+	}
+
+	private String describeSurroundings() {
+		StringBuilder sb = new StringBuilder();
+		int trees = 0;
+		int ores = 0;
+		boolean water = false;
+		boolean lava = false;
+		for (BlockPos pos : BlockPos.iterateOutwards(this.getBlockPos(), 5, 2, 5)) {
+			BlockState state = this.getWorld().getBlockState(pos);
+			if (state.isIn(BlockTags.LOGS)) {
+				trees++;
+			} else if (isValuable(state)) {
+				ores++;
+			}
+			if (state.isOf(Blocks.WATER)) {
+				water = true;
+			} else if (state.isOf(Blocks.LAVA)) {
+				lava = true;
+			}
+		}
+		if (trees > 0) {
+			sb.append("рядом деревья; ");
+		}
+		if (ores > 0) {
+			sb.append("вижу руду; ");
+		}
+		if (water) {
+			sb.append("рядом вода; ");
+		}
+		if (lava) {
+			sb.append("вижу лаву!; ");
+		}
+		List<HostileEntity> hostiles = this.getWorld().getEntitiesByClass(HostileEntity.class,
+				this.getBoundingBox().expand(12), LivingEntity::isAlive);
+		if (!hostiles.isEmpty()) {
+			sb.append("рядом монстр: ").append(hostiles.get(0).getName().getString()).append("; ");
+		}
+		PlayerEntity nearest = this.getWorld().getClosestPlayer(this, 12.0D);
+		if (nearest != null) {
+			sb.append("рядом игрок ").append(nearest.getName().getString()).append("; ");
+		}
+		if (sb.length() == 0) {
+			return "вокруг ничего особенного";
+		}
+		return sb.substring(0, sb.length() - 2);
 	}
 
 	private String inventorySummary() {
@@ -495,6 +542,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			}
 			contextBuilder.append(" Твоё состояние: здоровье ").append((int) this.getHealth()).append("/20")
 					.append(mode).append(", в инвентаре: ").append(inventorySummary())
+					.append(". Ты видишь: ").append(describeSurroundings())
 					.append(". Ответь ему коротко от первого лица.");
 			String context = contextBuilder.toString();
 			this.chatHistory.add("Игрок " + name + ": " + message);
@@ -897,7 +945,8 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 
 	class MineGoal extends Goal {
 		private final AISteveEntity steve;
-		private BlockPos targetBlock;
+		private BlockPos primaryTarget;
+		private BlockPos currentTarget;
 		private int progress;
 		private int cooldown;
 
@@ -911,31 +960,31 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (!miningEnabled || this.cooldown > 0) {
 				return false;
 			}
-			this.targetBlock = findMineableBlock();
-			return this.targetBlock != null;
+			this.primaryTarget = findMineableBlock();
+			this.currentTarget = this.primaryTarget;
+			return this.primaryTarget != null;
 		}
 
 		@Override
 		public boolean shouldContinue() {
-			return miningEnabled && this.targetBlock != null
-					&& !steve.getWorld().getBlockState(this.targetBlock).isAir();
+			return miningEnabled && this.primaryTarget != null
+					&& !steve.getWorld().getBlockState(this.primaryTarget).isAir();
 		}
 
 		@Override
 		public void start() {
 			this.progress = 0;
-			if (this.targetBlock != null) {
-				equipFor(steve.getWorld().getBlockState(this.targetBlock));
+			if (this.primaryTarget != null) {
+				equipFor(steve.getWorld().getBlockState(this.primaryTarget));
 			}
 		}
 
 		@Override
 		public void stop() {
 			this.progress = 0;
-			if (this.cooldown > 0) {
-				this.cooldown--;
-			}
-			this.targetBlock = null;
+			this.cooldown = 10;
+			this.primaryTarget = null;
+			this.currentTarget = null;
 		}
 
 		@Override
@@ -943,10 +992,28 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (this.cooldown > 0) {
 				this.cooldown--;
 			}
-			if (this.targetBlock == null) {
+			if (this.primaryTarget == null) {
 				return;
 			}
-			BlockPos pos = this.targetBlock;
+			if (this.currentTarget != null && steve.getWorld().getBlockState(this.currentTarget).isAir()) {
+				if (this.currentTarget.equals(this.primaryTarget)) {
+					return;
+				}
+				this.currentTarget = this.primaryTarget;
+				this.progress = 0;
+			}
+			if (this.currentTarget == null) {
+				return;
+			}
+			BlockPos pos = this.currentTarget;
+			if (pos.equals(this.primaryTarget)) {
+				BlockPos leaf = findBlockingLeaf(this.primaryTarget);
+				if (leaf != null) {
+					this.currentTarget = leaf;
+					this.progress = 0;
+					pos = leaf;
+				}
+			}
 			double distSq = pos.getSquaredDistance(steve.getX(), steve.getY(), steve.getZ());
 			steve.getLookControl().lookAt(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D);
 			if (distSq > 4.0D) {
@@ -966,13 +1033,37 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (this.progress >= mineTime(steve.getWorld().getBlockState(pos))) {
 				breakBlockToInventory(pos);
 				this.progress = 0;
-				this.targetBlock = null;
-				this.cooldown = 10;
+				if (pos.equals(this.primaryTarget)) {
+					this.primaryTarget = null;
+				} else {
+					this.currentTarget = this.primaryTarget;
+				}
 			}
 		}
 
 		private int mineTime(BlockState state) {
+			if (state.isIn(BlockTags.LEAVES)) {
+				return 6;
+			}
 			return steve.getMainHandStack().isSuitableFor(state) ? 12 : MINE_TIME_TICKS;
+		}
+
+		private BlockPos findBlockingLeaf(BlockPos target) {
+			Vec3d from = steve.getEyePos();
+			Vec3d to = Vec3d.ofCenter(target);
+			int steps = (int) Math.ceil(from.distanceTo(to)) + 1;
+			for (int i = 1; i < steps; i++) {
+				Vec3d point = from.add(to.subtract(from).multiply((double) i / steps));
+				BlockPos pos = BlockPos.ofFloored(point);
+				if (pos.equals(target)) {
+					continue;
+				}
+				BlockState state = steve.getWorld().getBlockState(pos);
+				if (state.isIn(BlockTags.LEAVES)) {
+					return pos.toImmutable();
+				}
+			}
+			return null;
 		}
 
 		private void approach(BlockPos pos, double distSq) {
@@ -1242,6 +1333,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		private int placed;
 		private int neededHeight;
 		private int brokenCount;
+		private int pillarBaseY = Integer.MIN_VALUE;
 
 		EscapeGoal(AISteveEntity steve) {
 			this.steve = steve;
@@ -1267,6 +1359,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			if (canPillarUp()) {
 				this.pillarUp = true;
 				this.placed = 0;
+				this.pillarBaseY = steve.getBlockPos().getY();
 				say("Застряла! Буду строиться наверх.");
 				return true;
 			}
@@ -1349,26 +1442,29 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		private void pillarTick() {
 			steve.getNavigation().stop();
 			if (steve.isOnGround()) {
+				this.pillarBaseY = steve.getBlockPos().getY();
 				steve.setSprinting(true);
 				steve.jump();
 				return;
 			}
-			if (steve.getVelocity().y < 0.0D) {
-				ItemStack stack = findPlaceableStack();
-				if (stack == null) {
-					this.placed = this.neededHeight;
-					return;
-				}
-				BlockPos pos = steve.getBlockPos();
-				BlockState current = steve.getWorld().getBlockState(pos);
-				if (current.isReplaceable()) {
-					BlockState placeState = ((BlockItem) stack.getItem()).getBlock().getDefaultState();
-					steve.getWorld().setBlockState(pos, placeState);
-					stack.decrement(1);
-					this.placed++;
-					steve.swingHand(Hand.MAIN_HAND);
-					steve.playSound(placeState.getSoundGroup().getPlaceSound(), 0.7F, 1.0F);
-				}
+			if (steve.getVelocity().y > 0.05D || steve.getY() < this.pillarBaseY + 1.0D) {
+				return;
+			}
+			ItemStack stack = findPlaceableStack();
+			if (stack == null) {
+				this.placed = this.neededHeight;
+				return;
+			}
+			BlockPos pos = BlockPos.ofFloored(steve.getX(), this.pillarBaseY, steve.getZ());
+			BlockState current = steve.getWorld().getBlockState(pos);
+			if (current.isReplaceable() && steve.getY() >= pos.getY() + 1.0D) {
+				BlockState placeState = ((BlockItem) stack.getItem()).getBlock().getDefaultState();
+				steve.getWorld().setBlockState(pos, placeState);
+				stack.decrement(1);
+				this.placed++;
+				this.pillarBaseY = pos.getY() + 1;
+				steve.swingHand(Hand.MAIN_HAND);
+				steve.playSound(placeState.getSoundGroup().getPlaceSound(), 0.7F, 1.0F);
 			}
 		}
 
