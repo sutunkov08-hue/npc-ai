@@ -1252,10 +1252,15 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private BlockPos findMineableBlock() {
 		BlockPos center = this.getBlockPos();
 		if ("wood".equals(this.miningPreference)) {
-			BlockPos found = findMatchingBlock(center, s -> s.isIn(BlockTags.LOGS));
+			BlockPos found = findMatchingBlock(center, st -> st.isIn(BlockTags.LOGS));
 			if (found != null) {
 				return found;
 			}
+			found = findMatchingBlockWide(center, st -> st.isIn(BlockTags.LOGS));
+			if (found != null) {
+				return found;
+			}
+			return null;
 		}
 		if ("stone".equals(this.miningPreference)) {
 			Predicate<BlockState> stoneLike = st -> isValuable(st) || st.isOf(Blocks.STONE) || st.isOf(Blocks.DEEPSLATE);
