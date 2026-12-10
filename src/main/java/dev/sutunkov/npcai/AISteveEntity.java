@@ -88,6 +88,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private String miningPreference = "any";
 	private boolean miningPreferenceLocked;
 	private boolean dropRequested;
+	private boolean craftSetRequested;
 	private boolean inventoryOpen;
 	private int pauseTicks;
 	private int ambientTimer = (240 + this.random.nextInt(240)) * 20;
@@ -118,6 +119,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		this.goalSelector.add(1, new ShootBowGoal(this));
 		this.goalSelector.add(2, new EscapeGoal(this));
 		this.goalSelector.add(3, new FleeGoal(this));
+		this.goalSelector.add(3, new CraftSetGoal(this));
 		this.goalSelector.add(4, new RetaliationGoal(this));
 		this.goalSelector.add(5, new MeleeAttackGoal(this, 1.15D, true));
 		this.goalSelector.add(6, new FollowPlayerGoal(this, 1.1D));
@@ -625,6 +627,11 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			orderGive(player, low);
 			return;
 		}
+		if (containsAny(low, "скрафт", "крафти", "крафть") && containsAny(low, "сет", "инструмент", "все", "всё")) {
+			this.craftSetRequested = true;
+			say("О, крафтим! Сейчас соберу деревянный сет: доски, верстак и инструменты.");
+			return;
+		}
 
 		{
 			String mode = miningEnabled ? ", сейчас добываю блоки"
@@ -759,6 +766,214 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		item.setVelocity(vel.x, vel.y + 0.08D, vel.z);
 		item.setPickupDelay(2);
 		this.getWorld().spawnEntity(item);
+	}
+
+	class CraftSetGoal extends Goal {
+		private final AISteveEntity steve;
+		private int phase;
+		private int wait;
+
+		CraftSetGoal(AISteveEntity steve) {
+			this.steve = steve;
+		}
+
+		@Override
+		public boolean canStart() {
+			return craftSetRequested;
+		}
+
+		@Override
+		public boolean shouldContinue() {
+			return craftSetRequested;
+		}
+
+		@Override
+		public void start() {
+			this.phase = 0;
+			this.wait = 10;
+			say("Погнали! Доски, верстак, инструменты \u2014 всё будет.");
+		}
+
+		@Override
+		public void stop() {
+			this.phase = 0;
+			this.wait = 0;
+		}
+
+		@Override
+		public void tick() {
+			if (this.wait > 0) {
+				this.wait--;
+				return;
+			}
+			switch (this.phase) {
+				case 0 -> {
+					if (countInInventory(st -> st.isIn(ItemTags.LOGS)) >= 5) {
+						this.phase = 1;
+						this.wait = 20;
+					} else {
+						if (!miningEnabled || !"wood".equals(miningPreference)) {
+							miningEnabled = true;
+							miningPreference = "wood";
+							miningPreferenceLocked = true;
+							followEnabled = false;
+							say("Сначала нарублю дерева, секунду!");
+						}
+						this.wait = 40;
+					}
+				}
+				case 1 -> {
+					int logs = consumeAllMatching(st -> st.isIn(ItemTags.LOGS));
+					if (logs > 0) {
+						giveItems(new ItemStack(Items.OAK_PLANKS, 4 * logs));
+						say("Доски готовы!");
+					}
+					this.phase = 2;
+					this.wait = 20;
+				}
+				case 2 -> {
+					while (countInInventory(st -> st.isIn(ItemTags.PLANKS)) >= 2
+							&& countInInventory(st -> st.isOf(Items.STICK)) < 8) {
+						consumeItems(st -> st.isIn(ItemTags.PLANKS), 2);
+						giveItems(new ItemStack(Items.STICK, 4));
+					}
+					say("Палки накрутила.");
+					this.phase = 3;
+					this.wait = 20;
+				}
+				case 3 -> {
+					if (consumeItems(st -> st.isIn(ItemTags.PLANKS), 4)) {
+						giveItems(new ItemStack(Items.CRAFTING_TABLE, 1));
+						say("Верстак собрала, ставлю!");
+					} else {
+						say("На верстак досок не хватило, крафну без него.");
+					}
+					this.phase = 4;
+					this.wait = 20;
+				}
+				case 4 -> {
+					BlockPos spot = findTableSpot();
+					if (spot != null && consumeItems(st -> st.isOf(Items.CRAFTING_TABLE), 1)) {
+						BlockState tableState = Blocks.CRAFTING_TABLE.getDefaultState();
+						steve.getWorld().setBlockState(spot, tableState);
+						steve.swingHand(Hand.MAIN_HAND);
+						steve.playSound(tableState.getSoundGroup().getPlaceSound(), 0.8F, 1.0F);
+						say("Верстак стоит!");
+					} else {
+						say("Места под верстак нет, крафчу по памяти.");
+					}
+					this.phase = 5;
+					this.wait = 30;
+				}
+				case 5 -> {
+					StringBuilder made = new StringBuilder();
+					craftTool(Items.WOODEN_SWORD, 2, 1, made, "меч");
+					craftTool(Items.WOODEN_PICKAXE, 3, 2, made, "кирку");
+					craftTool(Items.WOODEN_AXE, 3, 2, made, "топор");
+					craftTool(Items.WOODEN_SHOVEL, 1, 2, made, "лопату");
+					autoEquip();
+					craftSetRequested = false;
+					miningPreference = "any";
+					miningPreferenceLocked = true;
+					if (made.length() == 0) {
+						say("У меня уже был полный деревянный сет!");
+					} else {
+						say("Готово! Скрафтила: " + made + ". Деревянный сет в сборе, приимусь за дело!");
+					}
+					this.phase = 6;
+				}
+				default -> {
+				}
+			}
+		}
+
+		private void craftTool(Item tool, int planks, int sticks, StringBuilder made, String name) {
+			if (hasItemAnywhere(tool)) {
+				return;
+			}
+			if (consumeItems(st -> st.isIn(ItemTags.PLANKS), planks)
+					&& consumeItems(st -> st.isOf(Items.STICK), sticks)) {
+				giveItems(new ItemStack(tool, 1));
+				if (made.length() > 0) {
+					made.append(", ");
+				}
+				made.append(name);
+			}
+		}
+
+		private BlockPos findTableSpot() {
+			BlockPos base = steve.getBlockPos();
+			BlockPos[] spots = new BlockPos[]{base.north(), base.south(), base.east(), base.west(),
+					base.down().north(), base.down().south(), base.down().east(), base.down().west()};
+			for (BlockPos pos : spots) {
+				BlockState state = steve.getWorld().getBlockState(pos);
+				if ((state.isAir() || state.isReplaceable())
+						&& steve.getWorld().getBlockState(pos.down()).isSolidBlock(steve.getWorld(), pos.down())) {
+					return pos.toImmutable();
+				}
+			}
+			return null;
+		}
+	}
+
+	private int countInInventory(Predicate<ItemStack> pred) {
+		int count = 0;
+		for (int i = 0; i < this.inventory.size(); i++) {
+			ItemStack st = this.inventory.getStack(i);
+			if (!st.isEmpty() && pred.test(st)) {
+				count += st.getCount();
+			}
+		}
+		return count;
+	}
+
+	private int consumeAllMatching(Predicate<ItemStack> pred) {
+		int removed = 0;
+		for (int i = 0; i < this.inventory.size(); i++) {
+			ItemStack st = this.inventory.getStack(i);
+			if (!st.isEmpty() && pred.test(st)) {
+				removed += st.getCount();
+				this.inventory.removeStack(i);
+			}
+		}
+		return removed;
+	}
+
+	private boolean consumeItems(Predicate<ItemStack> pred, int amount) {
+		if (countInInventory(pred) < amount) {
+			return false;
+		}
+		for (int i = 0; i < this.inventory.size() && amount > 0; i++) {
+			ItemStack st = this.inventory.getStack(i);
+			if (!st.isEmpty() && pred.test(st)) {
+				int take = Math.min(amount, st.getCount());
+				st.decrement(take);
+				if (st.isEmpty()) {
+					this.inventory.removeStack(i);
+				}
+				amount -= take;
+			}
+		}
+		return true;
+	}
+
+	private void giveItems(ItemStack stack) {
+		ItemStack leftover = this.inventory.addStack(stack);
+		if (!leftover.isEmpty()) {
+			dropStack(leftover);
+		}
+	}
+
+	private boolean hasItemAnywhere(Item item) {
+		if (this.getMainHandStack().isOf(item) || this.getOffHandStack().isOf(item)) {
+			return true;
+		}
+		for (int i = 0; i < this.inventory.size(); i++) {
+			if (this.inventory.getStack(i).isOf(item)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean containsAny(String text, String... words) {
@@ -1062,6 +1277,10 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 					return cover;
 				}
 			}
+			BlockPos below = center.down();
+			if (isSafeToDigDown(below)) {
+				return below;
+			}
 			return null;
 		}
 		BlockPos valuable = findExposedMatching(center, 8, 4, 8, AISteveEntity::isValuable);
@@ -1083,6 +1302,43 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			}
 		}
 		return false;
+	}
+
+	private boolean matchesMiningPreference(BlockState state) {
+		if ("wood".equals(this.miningPreference)) {
+			return state.isIn(BlockTags.LOGS);
+		}
+		if ("stone".equals(this.miningPreference)) {
+			return isValuable(state) || state.isOf(Blocks.STONE) || state.isOf(Blocks.DEEPSLATE)
+					|| isCoverState(state);
+		}
+		return true;
+	}
+
+	private static boolean isCoverState(BlockState state) {
+		return state.isOf(Blocks.DIRT) || state.isOf(Blocks.GRASS_BLOCK) || state.isOf(Blocks.COARSE_DIRT)
+				|| state.isOf(Blocks.PODZOL) || state.isOf(Blocks.SAND) || state.isOf(Blocks.RED_SAND)
+				|| state.isOf(Blocks.GRAVEL) || state.isOf(Blocks.DIRT_PATH) || state.isOf(Blocks.CLAY)
+				|| state.isOf(Blocks.ROOTED_DIRT) || state.isOf(Blocks.MUD) || state.isOf(Blocks.MOSS_BLOCK)
+				|| state.isOf(Blocks.SNOW_BLOCK);
+	}
+
+	private boolean isSafeToDigDown(BlockPos below) {
+		World world = this.getWorld();
+		BlockState state = world.getBlockState(below);
+		if (state.isAir() || state.getHardness(world, below) < 0.0F) {
+			return false;
+		}
+		BlockState under = world.getBlockState(below.down());
+		if (under.isAir() || under.isOf(Blocks.LAVA)) {
+			return false;
+		}
+		for (BlockPos pos : BlockPos.iterate(below.add(-2, -2, -2), below.add(2, 0, 2))) {
+			if (world.getBlockState(pos).isOf(Blocks.LAVA)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private BlockPos findExposedMatching(BlockPos center, int rx, int ry, int rz, Predicate<BlockState> predicate) {
@@ -1111,11 +1367,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 			double bestDist = Double.MAX_VALUE;
 			for (BlockPos pos : BlockPos.iterate(buried.add(-r, -r, -r), buried.add(r, r, r))) {
 				BlockState state = this.getWorld().getBlockState(pos);
-				boolean cover = state.isOf(Blocks.DIRT) || state.isOf(Blocks.GRASS_BLOCK)
-						|| state.isOf(Blocks.COARSE_DIRT) || state.isOf(Blocks.PODZOL)
-						|| state.isOf(Blocks.SAND) || state.isOf(Blocks.RED_SAND)
-						|| state.isOf(Blocks.GRAVEL);
-				if (!cover || !isExposed(pos)) {
+				if (!isCoverState(state) || !isExposed(pos)) {
 					continue;
 				}
 				double dist = this.squaredDistanceTo(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D);
@@ -1310,7 +1562,8 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		@Override
 		public boolean shouldContinue() {
 			return miningEnabled && this.primaryTarget != null
-					&& !steve.getWorld().getBlockState(this.primaryTarget).isAir();
+					&& !steve.getWorld().getBlockState(this.primaryTarget).isAir()
+					&& matchesMiningPreference(steve.getWorld().getBlockState(this.primaryTarget));
 		}
 
 		@Override
