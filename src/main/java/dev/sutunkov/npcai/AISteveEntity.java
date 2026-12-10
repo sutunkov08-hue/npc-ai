@@ -27,6 +27,9 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.EntityPose;
+import net.minecraft.entity.data.DataTracker;
+import net.minecraft.entity.data.TrackedData;
+import net.minecraft.entity.data.TrackedDataHandlerRegistry;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.mob.CreeperEntity;
 import net.minecraft.entity.ai.goal.ActiveTargetGoal;
@@ -89,6 +92,9 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	private boolean miningPreferenceLocked;
 	private boolean dropRequested;
 	private boolean craftSetRequested;
+	private boolean sitting;
+	private static final TrackedData<Boolean> SITTING =
+			DataTracker.registerData(AISteveEntity.class, TrackedDataHandlerRegistry.BOOLEAN);
 	private boolean inventoryOpen;
 	private int pauseTicks;
 	private int ambientTimer = (240 + this.random.nextInt(240)) * 20;
@@ -102,6 +108,12 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 
 	public AISteveEntity(EntityType<? extends PathAwareEntity> type, World world) {
 		super(type, world);
+		this.dataTracker.startTracking(SITTING, false);
+	}
+
+	@Override
+	public boolean hasVehicle() {
+		return super.hasVehicle() || this.dataTracker.get(SITTING);
 	}
 
 	public static DefaultAttributeContainer.Builder createAiSteveAttributes() {
@@ -164,7 +176,7 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 				giveUpFarChase();
 				checkCreeperBehind();
 			}
-			if (this.isBusy() && this.isOnGround()) {
+			if (this.isBusy() && this.isOnGround() && !this.sitting) {
 				parkourTick();
 			}
 			if (--this.ambientTimer <= 0) {
@@ -177,12 +189,12 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 	}
 
 	private void applyAi() {
-		this.setAiDisabled(this.inventoryOpen || this.pauseTicks > 0);
+		this.setAiDisabled(this.inventoryOpen || this.pauseTicks > 0 || this.sitting);
 	}
 
 	private void scanForTargets() {
 		if (this.getTarget() != null || this.getHealth() < 8.0F
-				|| this.inventoryOpen || this.pauseTicks > 0) {
+				|| this.inventoryOpen || this.pauseTicks > 0 || this.sitting) {
 			return;
 		}
 		LivingEntity monster = findNearestMonster(16.0D);
@@ -586,59 +598,16 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 		boolean addressed = low.contains("надя") || low.contains("nadya")
 				|| low.contains("стив") || low.contains("steve");
 
-		if (containsAny(low, "иди сюда", "ко мне", "сюда", "follow")) {
-			orderFollow();
-			say("Иду за тобой, " + name + "!");
-			return;
-		}
-		if (containsAny(low, "стой", "жди", "стоп", "остановись", "stay")) {
-			orderStay();
-			say("Стою. Жду команд.");
-			return;
-		}
-		if (containsAny(low, "добы", "добуд", "копай", "шахт", "намайни", "mine")) {
-			String pref = miningPrefFromText(low);
-			orderMine(pref);
-			if ("stone".equals(pref)) {
-				say("Ищу камень и руды. Если рядом нет — выкопаю вниз сам!");
-			} else if ("wood".equals(pref)) {
-				say("Понял, иду рубить дерево!");
-			} else {
-				say("Понял, пошёл добывать блоки!");
-			}
-			return;
-		}
-		if (containsAny(low, "выбрось", "выкинь", "drop")) {
-			orderDrop();
-			say("Секунду, выбрасываю лишнее.");
-			return;
-		}
-		if (containsAny(low, "атакуй", "бей", "дерись", "attack")) {
-			LivingEntity target = findNearestMonster(24.0D);
-			if (target != null) {
-				this.setTarget(target);
-				say("Атакую " + target.getName().getString() + "!");
-			} else {
-				say("Рядом монстров не вижу.");
-			}
-			return;
-		}
-		if (containsAny(low, "дай", "скинь", "отдай", "подай", "give")) {
-			orderGive(player, low);
-			return;
-		}
-		if (containsAny(low, "скрафт", "крафти", "крафть") && containsAny(low, "сет", "инструмент", "все", "всё")) {
-			this.craftSetRequested = true;
-			say("О, крафтим! Сейчас соберу деревянный сет: доски, верстак и инструменты.");
-			return;
-		}
-
 		{
 			String mode = miningEnabled ? ", сейчас добываю блоки"
 					: (followEnabled ? ", идёшь за игроком" : ", свободно гуляешь");
 			StringBuilder contextBuilder = new StringBuilder();
 			contextBuilder.append("Игрок ").append(name).append(" написал в чат: \"").append(message)
-					.append("\". Он стоит рядом с тобой.");
+					.append("\". Он стоит рядом с тобой");
+			if (player.isSneaking()) {
+				contextBuilder.append(" и присел на Shift");
+			}
+			contextBuilder.append(".");
 			if (!this.chatHistory.isEmpty()) {
 				contextBuilder.append(" Недавний диалог:\n");
 				for (String line : this.chatHistory) {
@@ -662,13 +631,19 @@ public class AISteveEntity extends PathAwareEntity implements RangedAttackMob {
 					orderStay();
 				}
 				if (reply.contains("[добывай]")) {
-					orderMine();
+					orderMine(miningPrefFromText(low));
 				}
 				if (reply.contains("[атакуй]")) {
 					orderAttack();
 				}
 				if (reply.contains("[выбрось]")) {
 					orderDrop();
+				}
+				if (reply.contains("[дай]")) {
+					orderGive(player, low);
+				}
+				if (reply.contains("[скрафти]")) {
+					craftSetRequested = true;
 				}
 				String cleaned = reply.replaceAll("\\[[^\\]]{1,20}\\]", "").trim();
 				this.chatHistory.add("Надя: " + cleaned);
