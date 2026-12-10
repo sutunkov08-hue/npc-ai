@@ -71,13 +71,13 @@ public final class AIBrain {
 	public static void ask(String context, Reply reply) {
 		long now = System.currentTimeMillis();
 		if (now < nextRemoteAttemptAt) {
-			long delay = Math.min(nextRemoteAttemptAt - now + 500L, 50_000L);
+			long delay = Math.min(nextRemoteAttemptAt - now + 300L, 50_000L);
 			reply.accept(OfflineBrain.reply(context)
-					+ " (мозг на перезарядке \u2014 полноценно отвечу через минуту)");
-			SCHED.schedule(() -> submitTask(() -> run(context, reply)), delay, TimeUnit.MILLISECONDS);
+					+ " (мозг на перезарядке \u2014 полноценно отвечу меньше чем через минуту)");
+			SCHED.schedule(() -> submitTask(() -> run(context, reply, 0)), delay, TimeUnit.MILLISECONDS);
 			return;
 		}
-		submitTask(() -> run(context, reply));
+		submitTask(() -> run(context, reply, 0));
 	}
 
 	private static void submitTask(Runnable task) {
@@ -110,7 +110,7 @@ public final class AIBrain {
 		});
 	}
 
-	private static void run(String context, Reply reply) {
+	private static void run(String context, Reply reply, int attempt) {
 		String answer = null;
 		lastRateLimited = false;
 		try {
@@ -124,8 +124,13 @@ public final class AIBrain {
 			nextRemoteAttemptAt = now + RATE_LIMIT_MS;
 		} else {
 			nextRemoteAttemptAt = lastRateLimited ? now + RATE_LIMIT_MS : now;
+			if (attempt == 0) {
+				long delay = Math.min(RATE_LIMIT_MS, 50_000L);
+				SCHED.schedule(() -> submitTask(() -> run(context, reply, 1)), delay, TimeUnit.MILLISECONDS);
+				return;
+			}
 			answer = OfflineBrain.reply(context)
-					+ " (сервис ИИ не ответил \u2014 напиши ещё раз через минуту)";
+					+ " (сервис ИИ так и не ответил \u2014 попробуй ещё раз через минуту)";
 		}
 		answer = answer.trim();
 		if (answer.length() > 350) {
@@ -148,6 +153,16 @@ public final class AIBrain {
 	}
 
 	private static String requestRemote(String context) {
+		long wait = nextRemoteAttemptAt - System.currentTimeMillis();
+		if (wait > 0) {
+			try {
+				Thread.sleep(Math.min(wait + 300L, 50_000L));
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return null;
+			}
+		}
+		lastRateLimited = false;
 		String viaOpenAi = null;
 		try {
 			viaOpenAi = postOpenAi(context);
@@ -155,6 +170,9 @@ public final class AIBrain {
 		}
 		if (viaOpenAi != null && !viaOpenAi.isBlank()) {
 			return viaOpenAi;
+		}
+		if (lastRateLimited) {
+			return null;
 		}
 		try {
 			return getSimple(context);
@@ -173,7 +191,7 @@ public final class AIBrain {
 		body.add("messages", messages);
 
 		HttpRequest request = HttpRequest.newBuilder(URI.create(ENDPOINT_OPENAI))
-				.timeout(Duration.ofSeconds(20))
+				.timeout(Duration.ofSeconds(12))
 				.header("Content-Type", "application/json")
 				.POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)))
 				.build();
@@ -213,7 +231,7 @@ public final class AIBrain {
 		String url = ENDPOINT + URLEncoder.encode(prompt, StandardCharsets.UTF_8)
 				+ "?model=openai-fast&referrer=npc-ai-mod";
 		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-				.timeout(Duration.ofSeconds(20))
+				.timeout(Duration.ofSeconds(12))
 				.GET()
 				.build();
 		HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
