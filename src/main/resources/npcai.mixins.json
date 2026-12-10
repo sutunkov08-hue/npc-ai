@@ -1,0 +1,13 @@
+{
+	"required": true,
+	"minVersion": "0.8",
+	"package": "dev.sutunkov.npcai.mixin",
+	"compatibilityLevel": "JAVA_17",
+	"mixins": [
+		"ZombieEntityMixin",
+		"MobEntityAccessor"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

@@ -2,13 +2,14 @@
 	"schemaVersion": 1,
 	"id": "npcai",
 	"version": "${version}",
-	"name": "NPC AI — Стив",
-	"description": "NPC в виде Стива с настоящим ИИ-мозгом: пишет в чат, реагирует на события, ходит, бьёт мобов, добывает блоки, подбирает и выбрасывает предметы, лечится. Без API-ключей.",
+	"name": "NPC AI — Надя",
+	"description": "NPC в виде Надьи с настоящим ИИ-мозгом: пишет в чат, реагирует на события, ходит, бьёт мобов, добывает блоки, подбирает и выбрасывает предметы, лечится. Без API-ключей.",
 	"authors": [
 		"sutunkov08-hue"
 	],
 	"license": "MIT",
 	"environment": "*",
+	"icon": "assets/npcai/icon.png",
 	"entrypoints": {
 		"main": [
 			"dev.sutunkov.npcai.NpcAiMod"
@@ -22,5 +23,8 @@
 		"fabric-api": "*",
 		"minecraft": "~1.20.1",
 		"java": ">=17"
-	}
+	},
+	"mixins": [
+		"npcai.mixins.json"
+	]
 }
